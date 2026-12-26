@@ -65,7 +65,9 @@ internal sealed class FreeSqlDatabaseAdapter(DatabaseProvider provider) : IDatab
         DatabaseProvider.Sqlite => $"Data Source={connection.Database};",
         DatabaseProvider.Oracle => $"User Id={connection.Username};Password={connection.Password};Data Source=//{connection.Host}:{connection.Port}/{connection.Database};Pooling=true;Connection Timeout=5;",
         DatabaseProvider.MariaDb => $"Server={connection.Host};Port={connection.Port};Database={connection.Database};User ID={connection.Username};Password={connection.Password};Connection Timeout=5;Default Command Timeout={connection.CommandTimeoutSeconds};Allow User Variables=True;",
-        DatabaseProvider.Dameng => $"Server={connection.Host};Port={connection.Port};User Id={connection.Username};PWD={connection.Password};Database={connection.Database};Connection Timeout=5;",
+        // 达梦 DmProvider 不支持 Connection Timeout 关键字，解析连接串时直接抛
+        // "connection timeout does not exist"，连接未发起即失败——只能移除该参数。
+        DatabaseProvider.Dameng => $"Server={connection.Host};Port={connection.Port};User Id={connection.Username};PWD={connection.Password};Database={connection.Database};",
         DatabaseProvider.Firebird => $"Database={connection.Host}/{connection.Port}:{connection.Database};User={connection.Username};Password={connection.Password};Dialect=3;Charset=UTF8;Pooling=true;Connection timeout=5;",
         _ => throw new NotSupportedException($"Unsupported provider '{Provider}'.")
     };
