@@ -54,6 +54,9 @@ public sealed class PlatformApiOperation
     /// <summary>JSON object <c>{contentType, schema, required}</c> or <c>{}</c> when the operation takes no body.</summary>
     public string RequestBodyJson { get; private set; }
 
+    /// <summary>Withdraws the operation from AI use, e.g. when its operationId is shared with another path.</summary>
+    public void Block() => Kind = PlatformApiKind.Blocked;
+
     /// <summary>JSON object keyed by HTTP status with <c>{contentType, schema}</c>.</summary>
     public string ResponsesJson { get; private set; }
 

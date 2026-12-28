@@ -37,7 +37,16 @@ public static partial class PlatformApiOperationClassifier
     /// </summary>
     private static readonly HashSet<string> WriteExceptions = ["OnionApiManager-UploadApiV2"];
 
-    [GeneratedRegex(@"^/meta/(table|view|page|enumeration|domainmodel|glossary|action|coderule|modeling)(/|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    /// <summary>
+    /// Reviewed exceptions that stay blocked inside open domains: operations that execute or evaluate at run time
+    /// (flows, formulas, test objects) or touch caches, as opposed to reading or changing metadata.
+    /// </summary>
+    private static readonly HashSet<string> BlockedOperations =
+    [
+        "BpFlow-Execute", "BpFlow-FormulaEvaluate", "BpFlow-TestDto", "BpFlow-ClearFormulaCache", "BpFlow-DeleteMemoryTypes"
+    ];
+
+    [GeneratedRegex(@"^/meta/(table|view|page|enumeration|domainmodel|glossary|action|coderule|modeling|bpflow)(/|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ModelingMetadataPath();
 
     [GeneratedRegex(@"^/meta/advance-ops/(findmetatypebatch|query4biz)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -57,6 +66,7 @@ public static partial class PlatformApiOperationClassifier
 
     public static PlatformApiKind Classify(string method, string path, string operationId)
     {
+        if (BlockedOperations.Contains(operationId)) return PlatformApiKind.Blocked;
         if (WriteExceptions.Contains(operationId)) return PlatformApiKind.Write;
         if (!IsModelingPath(path)) return PlatformApiKind.Blocked;
         if (ReadExceptions.Contains(operationId)) return PlatformApiKind.Read;

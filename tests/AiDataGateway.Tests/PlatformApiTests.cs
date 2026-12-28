@@ -40,6 +40,16 @@ public sealed class PlatformApiTests
     [InlineData("POST", "/meta/v2/onion-apis/upload-api", "OnionApiManager-UploadApiV2", PlatformApiKind.Write)]
     [InlineData("POST", "/meta/v2/onion-apis/upload-api/batch", "OnionApiManager-UploadApiBatchV2", PlatformApiKind.Blocked)]
     [InlineData("POST", "/meta/v2/onion-apis/upload-layered-api", "OnionApiManager-UploadLayeredApi", PlatformApiKind.Blocked)]
+    // Business-flow metadata belongs to the modeling domain; running or evaluating flows, and cache maintenance, do not.
+    [InlineData("GET", "/meta/BpFlow/design/{name}", "BpFlow-GetByNameForDesigner", PlatformApiKind.Read)]
+    [InlineData("GET", "/meta/BpFlow/design/level/{name}/{id}", "BpFlow-GetBpByIdForDesign", PlatformApiKind.Read)]
+    [InlineData("GET", "/meta/BpFlow/{name}", "BpFlow-GetByName", PlatformApiKind.Read)]
+    [InlineData("POST", "/meta/BpFlow/query", "BpFlow-QueryForBasis", PlatformApiKind.Read)]
+    [InlineData("PUT", "/meta/BpFlow/design/save", "BpFlow-SaveByDesigner", PlatformApiKind.Write)]
+    [InlineData("POST", "/meta/BpFlow/debug", "BpFlow-Execute", PlatformApiKind.Blocked)]
+    [InlineData("POST", "/meta/BpFlow/exec/{name}", "BpFlow-Execute", PlatformApiKind.Blocked)]
+    [InlineData("POST", "/meta/BpFlow/formula/evaluate", "BpFlow-FormulaEvaluate", PlatformApiKind.Blocked)]
+    [InlineData("DELETE", "/meta/BpFlow/clear-formula-cache", "BpFlow-ClearFormulaCache", PlatformApiKind.Blocked)]
     public void Classifier_only_opens_the_modeling_domain(string method, string path, string operationId, PlatformApiKind expected)
     {
         Assert.Equal(expected, PlatformApiOperationClassifier.Classify(method, path, operationId));
@@ -50,6 +60,8 @@ public sealed class PlatformApiTests
     [InlineData("POST", "Modeling-Delete", true)]
     [InlineData("PUT", "TableGenericOpenApi-UnApproval", true)]
     [InlineData("POST", "Modeling-BatchUnApproval", true)]
+    [InlineData("POST", "BpFlow-BatchDelete", true)]
+    [InlineData("PUT", "BpFlow-SaveByDesigner", false)]
     [InlineData("POST", "Modeling-Update", false)]
     [InlineData("POST", "Table-CreateTable", false)]
     [InlineData("POST", "Modeling-UpdateApproval", false)]
@@ -71,9 +83,9 @@ public sealed class PlatformApiTests
 
         Assert.Equal(716, result.Operations.Count);
         var byKind = result.Operations.GroupBy(item => item.Kind).ToDictionary(group => group.Key, group => group.Count());
-        Assert.Equal(55, byKind[PlatformApiKind.Read]);
-        Assert.Equal(101, byKind[PlatformApiKind.Write]);
-        Assert.Equal(560, byKind[PlatformApiKind.Blocked]);
+        Assert.Equal(66, byKind[PlatformApiKind.Read]);
+        Assert.Equal(110, byKind[PlatformApiKind.Write]);
+        Assert.Equal(540, byKind[PlatformApiKind.Blocked]);
 
         // Nothing reachable may live outside the modeling domain, and nothing in the domain may be blocked.
         foreach (var operation in result.Operations.Where(item => item.Kind != PlatformApiKind.Blocked))
@@ -338,6 +350,35 @@ public sealed class PlatformApiTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public void Importer_blocks_operations_whose_operationId_is_shared_by_several_paths()
+    {
+        const string document = """
+            {
+              "openapi": "3.0.1",
+              "paths": {
+                "/meta/Table/delete/detail": { "post": { "operationId": "Table-DeleteTableIndexes" } },
+                "/meta/Table/delete/index/batch": { "post": { "operationId": "Table-DeleteTableIndexes" } },
+                "/meta/Table/{name}": {
+                  "get": { "operationId": "Table-GetMeta" },
+                  "delete": { "operationId": "Table-GetMeta" }
+                },
+                "/meta/Label/{name}": { "get": { "operationId": "View-GetByName" } },
+                "/meta/View/{name}": { "get": { "operationId": "View-GetByName" } }
+              }
+            }
+            """;
+
+        var result = PlatformSwaggerImporter.Parse(document, Guid.NewGuid());
+
+        // Two reachable operations under one id cannot be addressed unambiguously: neither stays available.
+        Assert.All(result.Operations.Where(item => item.OperationId == "Table-DeleteTableIndexes"), item => Assert.Equal(PlatformApiKind.Blocked, item.Kind));
+        Assert.All(result.Operations.Where(item => item.OperationId == "Table-GetMeta"), item => Assert.Equal(PlatformApiKind.Blocked, item.Kind));
+        // A copy that is blocked on its own does not make the reachable twin ambiguous.
+        var view = Assert.Single(result.Operations.Where(item => item.OperationId == "View-GetByName" && item.Kind == PlatformApiKind.Read));
+        Assert.Equal("/meta/View/{name}", view.Path);
     }
 
     private static PlatformApiOperation UploadOperation() => new(

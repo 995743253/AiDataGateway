@@ -420,6 +420,8 @@ HTTP API 当前不提供 AI 工单状态接口；使用 MCP 的 AI 可调用只�
 
 平台查询大量使用 POST，因此分类按接口语义而不是 HTTP 方法进行；默认拒绝，只有明确识别为读的接口才归入 `Read`。
 
+“建模域”目前包括：表、视图、页面、枚举、领域模型、词汇、操作、编码规则、建模数据（`/meta/Table`、`/meta/View`、`/meta/Page`、`/meta/Enumeration`、`/meta/DomainModel`、`/meta/Glossary`、`/meta/Action`、`/meta/CodeRule`、`/meta/Modeling`）、业务流程（`/meta/BpFlow`）、`/open-api/table`、`/oapi-doc`、`/Ai`，以及经复核单独放开的接口（如上传 API 元数据文件 `OnionApiManager-UploadApiV2`）。域内仍有两类保持 `Blocked`：运行时执行或计算类接口（流程执行与调试 `BpFlow-Execute`、公式计算、测试对象）和清缓存类接口；operationId 被多条路径共用的接口因为无法无歧义地调用，导入时也一律置为 `Blocked`。
+
 平台 Scope 不在默认授权内，需要在“OAuth2 客户端”页为客户端显式勾选：`gateway.platform.read`（发现与读取）、`gateway.platform.change.submit`（提交写操作、查询审批单状态）。
 
 **解析连接与接口：**
@@ -441,7 +443,7 @@ Authorization: Bearer <ACCESS_TOKEN>
       "allowWriteSubmissions": false,
       "enabled": true,
       "uploadDirectories": "",
-      "apiCounts": { "total": 716, "read": 55, "write": 101, "blocked": 560 }
+      "apiCounts": { "total": 716, "read": 66, "write": 110, "blocked": 540 }
     }
   ]
 }

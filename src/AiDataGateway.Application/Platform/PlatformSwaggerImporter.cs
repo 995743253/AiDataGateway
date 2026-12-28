@@ -63,6 +63,16 @@ public static partial class PlatformSwaggerImporter
             }
         }
 
+        // AI clients address operations by operationId, so one that several paths share cannot be called unambiguously:
+        // none of them is reachable (the platform document has a handful of such copy-paste identifiers).
+        foreach (var duplicated in operations
+                     .Where(item => item.Kind != PlatformApiKind.Blocked)
+                     .GroupBy(item => item.OperationId)
+                     .Where(group => group.Count() > 1))
+        {
+            foreach (var operation in duplicated) operation.Block();
+        }
+
         var schemas = root.TryGetProperty("components", out var components) && components.ValueKind == JsonValueKind.Object &&
                       components.TryGetProperty("schemas", out var componentSchemas) && componentSchemas.ValueKind == JsonValueKind.Object
             ? componentSchemas.GetRawText()
