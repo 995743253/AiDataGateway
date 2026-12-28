@@ -11,7 +11,7 @@ public sealed record PlatformConnectionUpsertRequest(
     string Account,
     string AppId,
     string? Secret,
-    string Language = "zh-CN",
+    string Language = PlatformConnection.DefaultLanguage,
     string? SwaggerUrl = null,
     bool AllowWriteSubmissions = false,
     bool Enabled = true);

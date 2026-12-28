@@ -196,6 +196,17 @@ public sealed class PlatformApiTests
         Assert.Throws<InvalidOperationException>(() => PlatformSwaggerImporter.Parse("""{"openapi":"3.0.1"}""", Guid.NewGuid()));
     }
 
+    [Theory]
+    [InlineData("zh-CN", "zh_CN")]
+    [InlineData(" en-US ", "en_US")]
+    [InlineData("zh_CN", "zh_CN")]
+    [InlineData("", "zh_CN")]
+    [InlineData(null, "zh_CN")]
+    public void Connection_language_follows_the_platform_locale_format(string? language, string expected)
+    {
+        Assert.Equal(expected, PlatformConnection.NormalizeLanguage(language));
+    }
+
     private static bool TryLoadRealCatalog([NotNullWhen(true)] out string? catalog)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "platform-open-api.swagger.json");

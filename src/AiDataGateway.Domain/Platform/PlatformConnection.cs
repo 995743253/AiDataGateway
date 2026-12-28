@@ -3,11 +3,17 @@ namespace AiDataGateway.Domain.Platform;
 /// <summary>A registered external platform (base address, credentials and write policy) reachable through the gateway.</summary>
 public sealed class PlatformConnection
 {
+    /// <summary>
+    /// Language sent when signing in. The platform names its locales with an underscore (zh_CN, en_US, ...) and
+    /// rejects any other code before it even looks at the credentials.
+    /// </summary>
+    public const string DefaultLanguage = "zh_CN";
+
     private PlatformConnection()
     {
     }
 
-    public PlatformConnection(string key, string name, string baseUrl, PlatformAuthMode authMode, string language = "zh-CN")
+    public PlatformConnection(string key, string name, string baseUrl, PlatformAuthMode authMode, string language = DefaultLanguage)
     {
         Id = Guid.NewGuid();
         Update(key, name, baseUrl, authMode, language, null, true, false);
@@ -62,11 +68,22 @@ public sealed class PlatformConnection
         Name = Require(name, nameof(name));
         BaseUrl = NormalizeBaseUrl(baseUrl);
         AuthMode = authMode;
-        Language = string.IsNullOrWhiteSpace(language) ? "zh-CN" : language.Trim();
+        Language = NormalizeLanguage(language);
         SwaggerUrl = string.IsNullOrWhiteSpace(swaggerUrl) ? null : swaggerUrl.Trim();
         Enabled = enabled;
         AllowWriteSubmissions = allowWriteSubmissions;
         UpdatedAtUtc = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>
+    /// Turns the browser-style codes administrators tend to type (zh-CN, en-US) into the platform's underscore
+    /// form; blank means the platform default. Applied again when signing in, so connections saved by earlier
+    /// gateway versions with "zh-CN" keep working.
+    /// </summary>
+    public static string NormalizeLanguage(string? language)
+    {
+        var normalized = (language ?? string.Empty).Trim().Replace('-', '_');
+        return normalized.Length == 0 ? DefaultLanguage : normalized;
     }
 
     public void SetCredentials(string account, string appId, string protectedSecret)

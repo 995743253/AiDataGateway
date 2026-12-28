@@ -740,6 +740,7 @@
           <el-form-item label="认证方式"><el-select v-model="platformConnectionForm.authMode" class="full-width"><el-option v-for="m in platformAuthModes" :key="m.value" :label="m.label" :value="m.value" /></el-select></el-form-item>
           <el-form-item v-if="platformConnectionForm.authMode !== 'Bearer'" :label="platformConnectionForm.authMode === 'SsoApp' ? '用户编号' : '登录账号'"><el-input v-model="platformConnectionForm.account" /></el-form-item>
           <el-form-item v-if="platformConnectionForm.authMode === 'SsoApp'" label="应用 ID"><el-input v-model="platformConnectionForm.appId" /></el-form-item>
+          <el-form-item v-if="platformConnectionForm.authMode !== 'Bearer'" label="登录语言"><el-input v-model="platformConnectionForm.language" placeholder="zh_CN" /><p class="field-help">平台的语系代码，留空为 zh_CN；可选 zh_CN / zh_TW / en_US / vi_VN / th_TH / id_ID。</p></el-form-item>
           <el-form-item :label="platformSecretLabel"><el-input v-model="platformConnectionForm.secret" type="password" show-password autocomplete="new-password" :placeholder="editingPlatformConnection ? '留空表示不修改' : ''" /><p class="field-help">{{ platformSecretHelp }}</p></el-form-item>
           <el-form-item label="Swagger 地址"><el-input v-model="platformConnectionForm.swaggerUrl" placeholder="留空使用默认地址，也可填 Swagger UI 页面地址" /><p class="field-help">默认 {{ platformConnectionForm.baseUrl || '{平台地址}' }}/devp-2-1/swagger/open-api/swagger.json；"导入接口"会读取该文档并按读写分类。</p></el-form-item>
           <el-form-item label="启用"><el-switch v-model="platformConnectionForm.enabled" /></el-form-item>
@@ -921,7 +922,7 @@ export default {
     logDateShortcuts: [{ text: '最近 15 分钟', value: () => [new Date(Date.now() - 15 * 60 * 1000), new Date()] }, { text: '最近 1 小时', value: () => [new Date(Date.now() - 60 * 60 * 1000), new Date()] }, { text: '最近 24 小时', value: () => [new Date(Date.now() - 24 * 60 * 60 * 1000), new Date()] }, { text: '最近 7 天', value: () => [new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), new Date()] }],
     oauthScopeOptions: [{ value: 'gateway.datasource.read', label: '读取数据源', description: '查看可用项目和数据源标识' }, { value: 'gateway.query.execute', label: '执行只读查询', description: '运行受网关约束的 SELECT 查询' }, { value: 'gateway.change.submit', label: '提交变更工单', description: '提交写入 SQL 等待人工审批' }, { value: 'gateway.logs.read', label: '读取应用日志', description: '查询项目关联的本地、Seq 或远程日志' }, { value: 'gateway.metrics.read', label: '读取服务器指标', description: '查询项目关联的服务器监控数据' }, { value: 'gateway.platform.read', label: '读取平台 API', description: '调用平台连接中分类为"读"的接口（不默认授予）', optional: true }, { value: 'gateway.platform.change.submit', label: '提交平台写操作', description: '把平台写操作提交为审批单，批准后才发送（不默认授予）', optional: true }],
     platformAuthModes: [{ value: 'Password', label: '账号密码登录', secret: '密码' }, { value: 'SsoApp', label: 'SSO AI 应用（appId + appSecret）', secret: '应用密钥' }, { value: 'Bearer', label: '固定访问令牌', secret: '访问令牌' }],
-    platformConnections: [], platformConnectionDialog: false, editingPlatformConnection: null, platformConnectionForm: { key: '', name: '', baseUrl: '', authMode: 'Password', account: '', appId: '', secret: '', swaggerUrl: '', enabled: true, allowWriteSubmissions: false },
+    platformConnections: [], platformConnectionDialog: false, editingPlatformConnection: null, platformConnectionForm: { key: '', name: '', baseUrl: '', authMode: 'Password', account: '', appId: '', secret: '', language: 'zh_CN', swaggerUrl: '', enabled: true, allowWriteSubmissions: false },
     platformApiDialog: false, platformApiConnection: null, platformApis: [], platformApiKeyword: '', platformApiKind: '', platformApiPage: 1, platformApiPageSize: 50,
     platformApprovals: [], platformApprovalFilter: 'all', platformApprovalKeyword: '', platformApprovalPage: 1, platformApprovalPageSize: 20, platformApprovalTotal: 0, platformApprovalDialog: false, selectedPlatformApproval: null, platformApprovalMaximized: false, platformReviewComment: ''
   }),
@@ -1446,8 +1447,8 @@ export default {
     openPlatformConnection (row) {
       this.editingPlatformConnection = row || null
       this.platformConnectionForm = row
-        ? { key: row.key, name: row.name, baseUrl: row.baseUrl, authMode: row.authMode, account: row.account || '', appId: row.appId || '', secret: '', swaggerUrl: row.swaggerUrl || '', enabled: row.enabled, allowWriteSubmissions: row.allowWriteSubmissions }
-        : { key: '', name: '', baseUrl: '', authMode: 'Password', account: '', appId: '', secret: '', swaggerUrl: '', enabled: true, allowWriteSubmissions: false }
+        ? { key: row.key, name: row.name, baseUrl: row.baseUrl, authMode: row.authMode, account: row.account || '', appId: row.appId || '', secret: '', language: row.language || 'zh_CN', swaggerUrl: row.swaggerUrl || '', enabled: row.enabled, allowWriteSubmissions: row.allowWriteSubmissions }
+        : { key: '', name: '', baseUrl: '', authMode: 'Password', account: '', appId: '', secret: '', language: 'zh_CN', swaggerUrl: '', enabled: true, allowWriteSubmissions: false }
       this.platformConnectionDialog = true
     },
     async savePlatformConnection () {
@@ -1456,7 +1457,7 @@ export default {
       }
       this.saving = true
       try {
-        const payload = { ...this.platformConnectionForm, key: this.platformConnectionForm.key.trim(), swaggerUrl: this.platformConnectionForm.swaggerUrl.trim() || null }
+        const payload = { ...this.platformConnectionForm, key: this.platformConnectionForm.key.trim(), language: (this.platformConnectionForm.language || '').trim(), swaggerUrl: this.platformConnectionForm.swaggerUrl.trim() || null }
         if (this.editingPlatformConnection) await axios.put(`/api/admin/platform-connections/${this.editingPlatformConnection.id}`, payload)
         else await axios.post('/api/admin/platform-connections', payload)
         this.platformConnectionDialog = false

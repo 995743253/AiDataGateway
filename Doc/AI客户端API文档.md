@@ -753,7 +753,7 @@ POST /api/platform/read            POST /api/platform/changes
 | `DELETE` | `/api/admin/users/{id}` | 永久删除无历史记录的非当前、非最后管理员账号 |
 | `DELETE` | `/api/admin/oauth-clients/{clientId}` | 吊销客户端并删除关联授权和 Token |
 | `PUT` | `/api/admin/oauth-clients/{clientId}` | 修改客户端显示名称和 Scope；撤销旧 Token，不改变 Secret |
-| `GET/POST/PUT/DELETE` | `/api/admin/platform-connections` | 管理平台连接（地址、认证方式、凭据、写操作开关）；`POST /{id}/test` 测试连接，`POST /{id}/import-api` 导入并分类接口目录 |
+| `GET/POST/PUT/DELETE` | `/api/admin/platform-connections` | 管理平台连接（地址、认证方式、凭据、登录语言 `language`——平台语系代码，默认 `zh_CN`，也接受 `zh-CN` 写法、写操作开关）；`POST /{id}/test` 测试连接，`POST /{id}/import-api` 导入并分类接口目录 |
 | `GET` | `/api/approvals/platform?status=Pending&keyword=&connectionId=GUID` | 分页查询平台写操作审批单 |
 | `POST` | `/api/approvals/platform/{id}/review` | 人工批准（转发到平台）或拒绝 |
 | `GET` | `/api/events` | 建立 SSE 长连接，接收表变更通知 |

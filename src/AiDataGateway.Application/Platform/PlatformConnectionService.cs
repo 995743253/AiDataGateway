@@ -212,6 +212,11 @@ public sealed class PlatformConnectionService(
             throw new ArgumentException("Secret is required for this authentication mode.", nameof(request));
         }
 
+        if (PlatformConnection.NormalizeLanguage(request.Language).Length > 20)
+        {
+            throw new ArgumentException("Language must be a short locale code such as zh_CN.", nameof(request));
+        }
+
         switch (authMode)
         {
             case PlatformAuthMode.Password when string.IsNullOrWhiteSpace(request.Account):

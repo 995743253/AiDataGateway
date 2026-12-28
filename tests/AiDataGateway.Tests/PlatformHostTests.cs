@@ -30,6 +30,9 @@ internal sealed class FakePlatform : IAsyncDisposable
     private int _tokenCounter;
     private int _validAfter;
 
+    // The real platform's LanguageType enum; its sign-in endpoints reject anything else before looking at credentials.
+    private static readonly HashSet<string> SupportedLanguages = ["zh_CN", "zh_TW", "en_US", "vi_VN", "th_TH", "id_ID"];
+
     private FakePlatform(WebApplication application, string baseUrl)
     {
         _app = application;
@@ -41,6 +44,9 @@ internal sealed class FakePlatform : IAsyncDisposable
     public ConcurrentQueue<string> Writes { get; } = new();
 
     public ConcurrentQueue<string> Reads { get; } = new();
+
+    /// <summary>Language codes received by the sign-in endpoints, in order (null when the field was omitted).</summary>
+    public ConcurrentQueue<string?> Languages { get; } = new();
 
     public int LoginAttempts => _loginAttempts;
 
@@ -78,12 +84,25 @@ internal sealed class FakePlatform : IAsyncDisposable
         {
             Interlocked.Increment(ref _loginAttempts);
             using var document = await JsonDocument.ParseAsync(context.Request.Body);
+            var language = document.RootElement.TryGetProperty("language", out var languageElement) ? languageElement.GetString() : null;
+            Languages.Enqueue(language);
+            // Like the real platform: the language is checked first, then the password is decoded, so a plain
+            // password never signs in.
+            if (language is not null && !SupportedLanguages.Contains(language))
+            {
+                return UnsupportedLanguage(language);
+            }
+
             var userName = document.RootElement.GetProperty("userName").GetString();
             var password = document.RootElement.GetProperty("password").GetString();
-            // Like the real platform only the encrypted password form is accepted.
+            if (!password.StartsWith("==", StringComparison.Ordinal))
+            {
+                return Failure("The input is not a valid Base-64 string");
+            }
+
             if (userName != "tester" || password != Encrypt(Password))
             {
-                return Results.Json(new { code = 1, serverTime = 0, result = (object?)null, exception = new { errorLevel = "ERROR", errorMessage = "用户名或密码错误" } });
+                return Failure("用户名或密码错误");
             }
 
             var token = $"tok-{Interlocked.Increment(ref _tokenCounter)}";
@@ -91,7 +110,19 @@ internal sealed class FakePlatform : IAsyncDisposable
         });
 
         app.MapPost("/sso/v1/code", () => Results.Json(new { code = 0, result = "code-1" }));
-        app.MapPost("/sso/v1/token/ai", () => Results.Json(new { code = 0, result = new { accessToken = SsoToken, expiresIn = 3600 } }));
+        app.MapPost("/sso/v1/token/ai", async (HttpContext context) =>
+        {
+            using var document = await JsonDocument.ParseAsync(context.Request.Body);
+            // The SSO AI token exchange requires a language (minLength 1) and validates it like the login does.
+            var language = document.RootElement.TryGetProperty("language", out var languageElement) ? languageElement.GetString() : null;
+            Languages.Enqueue(language);
+            if (language is not { Length: > 0 } || !SupportedLanguages.Contains(language))
+            {
+                return UnsupportedLanguage(language);
+            }
+
+            return Results.Json(new { code = 0, result = new { accessToken = SsoToken, expiresIn = 3600 } });
+        });
 
         app.MapGet("/meta/Enumeration/{name}", (string name, HttpContext context) =>
         {
@@ -145,6 +176,12 @@ internal sealed class FakePlatform : IAsyncDisposable
         if (token == BearerToken || token == SsoToken) return true;
         return token.StartsWith("tok-", StringComparison.Ordinal) && int.TryParse(token[4..], out var number) && number > _validAfter;
     }
+
+    private static IResult Failure(string message) =>
+        Results.Json(new { code = 1, serverTime = 0, result = (object?)null, exception = new { errorLevel = "ERROR", errorMessage = message } });
+
+    private static IResult UnsupportedLanguage(string? language) =>
+        Results.Json(new { code = 1, serverTime = 0, result = (object?)null, exception = new { errorLevel = "ERROR", errorMessage = $"系统暂不支持该语言：{language}" } }, statusCode: 500);
 
     private static IResult Unauthorized() =>
         Results.Json(new { code = 401, serverTime = 0, result = (object?)null, exception = new { errorLevel = "ERROR", errorMessage = "未登录" } }, statusCode: 401);
@@ -461,8 +498,11 @@ public sealed class PlatformHostTests
             });
             var sso = await CreateConnectionAsync(admin, new
             {
-                key = "sso", name = "AI 应用", baseUrl = platform.BaseUrl, authMode = "SsoApp", account = "1001", appId = "ai-app", secret = "app-secret", enabled = true
+                key = "sso", name = "AI 应用", baseUrl = platform.BaseUrl, authMode = "SsoApp", account = "1001", appId = "ai-app", secret = "app-secret",
+                // The browser-style code saved by gateway versions up to v1.0.8; the platform only knows zh_CN.
+                language = "zh-CN", enabled = true
             });
+            Assert.Equal("zh_CN", sso.GetProperty("language").GetString());
             var wrong = await CreateConnectionAsync(admin, new
             {
                 key = "wrong", name = "错误密码", baseUrl = platform.BaseUrl, authMode = "Password", account = "tester", appId = "", secret = "not-the-password", enabled = true
@@ -476,12 +516,16 @@ public sealed class PlatformHostTests
                 Assert.Equal(0, platform.LoginAttempts);
             }
 
+            Assert.Equal(["zh_CN"], platform.Languages.ToArray());
+
             var failed = await admin.PostAsync($"/api/admin/platform-connections/{wrong.GetProperty("id").GetGuid()}/test", null);
             var failedBody = await failed.Content.ReadFromJsonAsync<JsonElement>();
             Assert.False(failedBody.GetProperty("success").GetBoolean());
             Assert.Contains("用户名或密码错误", failedBody.GetProperty("message").GetString());
-            // Encrypted form first, plain form as fallback: exactly two attempts for a wrong password.
-            Assert.Equal(2, platform.LoginAttempts);
+            // The platform decodes the password before it checks the account, so the plain form is never tried:
+            // exactly one failed attempt, in the platform's default language.
+            Assert.Equal(1, platform.LoginAttempts);
+            Assert.Equal(["zh_CN", "zh_CN"], platform.Languages.ToArray());
 
             // A connection without a secret is rejected up front.
             var missingSecret = await admin.PostAsJsonAsync("/api/admin/platform-connections", new

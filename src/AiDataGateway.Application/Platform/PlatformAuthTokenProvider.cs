@@ -57,40 +57,26 @@ public sealed class PlatformAuthTokenProvider(
             throw new InvalidOperationException("The platform connection needs an account and a password.");
         }
 
-        // The platform's own login page encrypts the password through /account/v1/encryption before posting it,
-        // so try that form first and fall back to the plain password once.
-        Exception? lastError = null;
-        var encrypted = await TryEncryptAsync(client, connection, password, cancellationToken);
-        if (encrypted is not null)
-        {
-            try
-            {
-                return await LoginAsync(client, connection, encrypted, cancellationToken);
-            }
-            catch (InvalidOperationException exception)
-            {
-                lastError = exception;
-            }
-        }
-
-        try
-        {
-            return await LoginAsync(client, connection, password, cancellationToken);
-        }
-        catch (InvalidOperationException exception)
-        {
-            throw lastError is null ? exception : new InvalidOperationException($"{exception.Message} (encrypted form: {lastError.Message})", lastError);
-        }
+        // The platform's own login page encrypts the password through /account/v1/encryption before posting it, and
+        // its login action decodes the field before it looks at the account: a plain password never signs in, it only
+        // counts as a failed attempt. So there is exactly one login attempt, with the encrypted form.
+        var encrypted = await EncryptAsync(client, connection, password, cancellationToken);
+        return await LoginAsync(client, connection, encrypted, cancellationToken);
     }
 
-    private static async Task<string?> TryEncryptAsync(HttpClient client, PlatformConnection connection, string password, CancellationToken cancellationToken)
+    private static async Task<string> EncryptAsync(HttpClient client, PlatformConnection connection, string password, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{connection.BaseUrl}/account/v1/encryption?text={Uri.EscapeDataString(password)}");
         request.Headers.Accept.ParseAdd("application/json");
         using var response = await client.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode) return null;
-        var encrypted = await response.Content.ReadAsStringAsync(cancellationToken);
-        return string.IsNullOrWhiteSpace(encrypted) ? null : encrypted.Trim().Trim('"');
+        var encrypted = response.IsSuccessStatusCode ? (await response.Content.ReadAsStringAsync(cancellationToken)).Trim().Trim('"') : string.Empty;
+        if (string.IsNullOrWhiteSpace(encrypted))
+        {
+            throw new InvalidOperationException(
+                $"Platform password encryption failed (HTTP {(int)response.StatusCode}); the platform only accepts encrypted passwords.");
+        }
+
+        return encrypted;
     }
 
     private static async Task<(string Token, DateTimeOffset? ExpiresAt)> LoginAsync(HttpClient client, PlatformConnection connection, string password, CancellationToken cancellationToken)
@@ -99,7 +85,7 @@ public sealed class PlatformAuthTokenProvider(
         {
             userName = connection.Account,
             password,
-            language = connection.Language
+            language = PlatformConnection.NormalizeLanguage(connection.Language)
         }, JsonOptions, cancellationToken);
         using var document = await ReadDocumentAsync(response, cancellationToken);
         var root = document.RootElement;
@@ -155,7 +141,7 @@ public sealed class PlatformAuthTokenProvider(
             appId = connection.AppId,
             appSecret = protector.Unprotect(connection.ProtectedSecret),
             code,
-            language = connection.Language
+            language = PlatformConnection.NormalizeLanguage(connection.Language)
         }, JsonOptions, cancellationToken);
         using var tokenDocument = await ReadDocumentAsync(tokenResponse, cancellationToken);
         PlatformEnvelope.Read(tokenDocument.RootElement, out _, out var errorMessage);
