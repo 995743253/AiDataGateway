@@ -104,6 +104,8 @@ public sealed class GatewayWebHost : IAsyncDisposable
                     GatewayScopes.AuditRead,
                     GatewayScopes.LogRead,
                     GatewayScopes.MetricsRead,
+                    GatewayScopes.PlatformRead,
+                    GatewayScopes.PlatformChangeSubmit,
                     GatewayScopes.Admin);
                 if (options.UseEphemeralCertificates)
                 {
@@ -166,6 +168,7 @@ public sealed class GatewayWebHost : IAsyncDisposable
         app.MapToolboxEndpoints();
         app.MapCustomModuleEndpoints();
         app.MapMonitoringEndpoints();
+        app.MapPlatformEndpoints();
         app.MapMcpEndpoints(baseAddress);
         app.MapRealtimeEndpoints();
         app.MapFallback(async context =>

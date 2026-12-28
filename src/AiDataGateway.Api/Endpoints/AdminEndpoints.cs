@@ -166,7 +166,7 @@ internal static class AdminEndpoints
             var clientId = $"local-ai-{Guid.NewGuid():N}";
             var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
             var allowedScopes = (request.Scopes ?? GatewayScopes.AiClientDefaults)
-                .Intersect(GatewayScopes.AiClientDefaults, StringComparer.Ordinal)
+                .Intersect(GatewayScopes.Selectable, StringComparer.Ordinal)
                 .ToArray();
             await manager.CreateAsync(OAuthDescriptorFactory.CreateAiClient(clientId, request.DisplayName, secret, allowedScopes));
             await auditWriter.WriteAsync(GatewayPrincipal.Actor(context.User), "oauth-client.create", "success", detail: clientId);
@@ -188,7 +188,7 @@ internal static class AdminEndpoints
             if (string.IsNullOrWhiteSpace(request.DisplayName)) return Results.BadRequest(new { message = "客户端名称不能为空。" });
 
             var scopes = (request.Scopes ?? [])
-                .Intersect(GatewayScopes.AiClientDefaults, StringComparer.Ordinal)
+                .Intersect(GatewayScopes.Selectable, StringComparer.Ordinal)
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
             var descriptor = new OpenIddictApplicationDescriptor();

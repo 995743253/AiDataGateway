@@ -85,6 +85,7 @@
               <el-menu-item index="projects">项目管理</el-menu-item>
               <el-menu-item index="datasources">数据源</el-menu-item>
               <el-menu-item index="logsources">日志源</el-menu-item>
+              <el-menu-item index="platformconnections">平台 API</el-menu-item>
             </el-sub-menu>
             <el-sub-menu v-if="canViewLogs || canViewMetrics" index="observability">
               <template #title><span class="menu-glyph"><el-icon><DataLine /></el-icon></span><span>观测中心</span></template>
@@ -96,6 +97,7 @@
             <el-sub-menu v-if="canApprove" index="security">
               <template #title><span class="menu-glyph"><el-icon><Lock /></el-icon></span><span>安全审批</span></template>
               <el-menu-item index="approvals">审批记录</el-menu-item>
+              <el-menu-item index="platformapprovals">平台 API 审批</el-menu-item>
             </el-sub-menu>
             <el-sub-menu v-if="isAdmin" index="system">
               <template #title><span class="menu-glyph"><el-icon><Setting /></el-icon></span><span>系统管理</span></template>
@@ -186,6 +188,19 @@
               <el-table-column label="操作" width="290"><template #default="s"><el-button size="small" @click="testLogSource(s.row)">测试</el-button><el-button size="small" @click="openLogSource(s.row)">编辑</el-button><el-button size="small" type="primary" plain @click="openLogSourceLogs(s.row)">应用日志</el-button><el-button size="small" type="danger" @click="deleteLogSource(s.row)">删除</el-button></template></el-table-column>
             </el-table>
             <el-pagination class="pagination-panel element-pagination" v-model:current-page="logSourcePage" v-model:page-size="logSourcePageSize" :page-sizes="pageSizeOptions" :total="logSources.length" layout="total, sizes, prev, pager, next, jumper" background />
+          </el-tab-pane>
+
+          <el-tab-pane v-if="canOperate && isPageOpen('platformconnections')" label="平台 API" name="platformconnections">
+            <div class="toolbar"><div><h3>平台 API 接入</h3><p>登记外部建模平台。AI 经 MCP 只能直接调用"读"类接口；写操作必须在这里手动开启，并且每次都要经人工审批后才会发给平台。</p></div><el-button type="primary" @click="openPlatformConnection()">新增平台连接</el-button></div>
+            <el-table :data="platformConnections" stripe height="100%" class="page-table">
+              <el-table-column label="名称" min-width="150"><template #default="s"><div>{{ s.row.name }}</div><span class="cell-secondary">{{ s.row.key }}</span></template></el-table-column>
+              <el-table-column label="认证方式" min-width="185"><template #default="s">{{ platformAuthName(s.row.authMode) }}<span v-if="s.row.account" class="cell-secondary">（{{ s.row.account }}）</span></template></el-table-column>
+              <el-table-column prop="baseUrl" label="平台地址" min-width="140" show-overflow-tooltip />
+              <el-table-column label="接口目录" width="125"><template #default="s"><span v-if="s.row.apiCounts?.total">{{ s.row.apiCounts.read }} 读 / {{ s.row.apiCounts.write }} 写</span><span v-else class="cell-secondary">未导入</span></template></el-table-column>
+              <el-table-column label="写操作" width="85"><template #default="s"><el-tag :type="s.row.allowWriteSubmissions ? 'warning' : 'info'" effect="plain">{{ s.row.allowWriteSubmissions ? '已开启' : '已关闭' }}</el-tag></template></el-table-column>
+              <el-table-column label="状态" width="80"><template #default="s"><el-tag :type="s.row.enabled ? 'success' : 'danger'">{{ s.row.enabled ? '启用' : '停用' }}</el-tag></template></el-table-column>
+              <el-table-column label="操作" width="370"><template #default="s"><el-button size="small" @click="testPlatformConnection(s.row)">测试</el-button><el-button size="small" @click="importPlatformApis(s.row)">导入接口</el-button><el-button size="small" @click="openPlatformApiCatalog(s.row)">接口目录</el-button><el-button size="small" @click="openPlatformConnection(s.row)">编辑</el-button><el-button size="small" type="danger" @click="deletePlatformConnection(s.row)">删除</el-button></template></el-table-column>
+            </el-table>
           </el-tab-pane>
 
           <el-tab-pane v-if="canViewLogs && isPageOpen('applicationlogs')" label="应用日志" name="applicationlogs">
@@ -348,6 +363,29 @@
             </el-table>
             <el-empty v-if="approvals.length === 0" description="暂无审批记录" />
             <el-pagination class="pagination-panel element-pagination" v-model:current-page="approvalPage" v-model:page-size="approvalPageSize" :page-sizes="pageSizeOptions" :total="approvalTotal" layout="total, sizes, prev, pager, next, jumper" background @current-change="loadApprovals" @size-change="approvalSizeChanged" />
+          </el-tab-pane>
+
+          <el-tab-pane v-if="canApprove && isPageOpen('platformapprovals')" label="平台 API 审批" name="platformapprovals">
+            <div class="toolbar">
+              <div><h3>平台 API 写操作审批</h3><p>AI 提交的平台写操作批准后才会发给平台。</p></div>
+              <div class="toolbar-actions">
+                <el-input v-model="platformApprovalKeyword" class="log-search" clearable placeholder="搜索路径、接口、发起者或审批者" @keyup.enter="searchPlatformApprovals" />
+                <el-select v-model="platformApprovalFilter" class="status-filter" @change="searchPlatformApprovals"><el-option label="全部状态" value="all" /><el-option label="待审批" value="Pending" /><el-option label="执行成功" value="Succeeded" /><el-option label="执行失败" value="Failed" /><el-option label="已拒绝" value="Rejected" /><el-option label="已过期" value="Expired" /></el-select>
+                <el-button type="primary" @click="searchPlatformApprovals">查询</el-button><el-button @click="resetPlatformApprovalSearch">重置</el-button>
+              </div>
+            </div>
+            <el-table :data="platformApprovals" stripe border height="100%" class="paged-table page-table" @row-dblclick="openPlatformApproval">
+              <el-table-column prop="connectionName" label="平台" width="115" show-overflow-tooltip><template #default="s">{{ s.row.connectionName || shortId(s.row.connectionId) }}</template></el-table-column>
+              <el-table-column label="请求" min-width="230"><template #default="s"><div class="cell-with-action"><el-tag class="method-tag" :type="platformMethodType(s.row.method)" effect="plain" size="small">{{ s.row.method }}</el-tag><span class="cell-ellipsis">{{ s.row.path }}</span></div></template></el-table-column>
+              <el-table-column prop="operationId" label="接口" min-width="150" show-overflow-tooltip />
+              <el-table-column label="破坏性" width="80"><template #default="s"><el-tag v-if="s.row.destructive" type="danger" effect="dark" size="small">删除类</el-tag><span v-else>—</span></template></el-table-column>
+              <el-table-column prop="requestedBy" label="发起者" width="125" show-overflow-tooltip />
+              <el-table-column label="状态" width="100"><template #default="s"><el-tag :type="approvalStatusType(s.row.status)">{{ approvalStatusName(s.row.status) }}</el-tag></template></el-table-column>
+              <el-table-column label="提交时间" width="175"><template #default="s">{{ formatDate(s.row.createdAtUtc) }}</template></el-table-column>
+              <el-table-column label="操作" width="100"><template #default="s"><el-button size="small" type="primary" plain @click="openPlatformApproval(s.row)">查看详情</el-button></template></el-table-column>
+            </el-table>
+            <el-empty v-if="platformApprovals.length === 0" description="暂无平台 API 审批记录" />
+            <el-pagination class="pagination-panel element-pagination" v-model:current-page="platformApprovalPage" v-model:page-size="platformApprovalPageSize" :page-sizes="pageSizeOptions" :total="platformApprovalTotal" layout="total, sizes, prev, pager, next, jumper" background @current-change="changePlatformApprovalPage" @size-change="platformApprovalSizeChanged" />
           </el-tab-pane>
 
           <el-tab-pane v-if="canViewLogs && isPageOpen('logs')" label="网关审计" name="logs">
@@ -694,6 +732,63 @@
         <template #footer><el-button @click="approvalDialog=false">关闭</el-button><template v-if="selectedApproval?.status === 'Pending'"><el-button type="danger" :loading="saving" @click="reviewSelected(false)">拒绝</el-button><el-button type="success" :loading="saving" @click="reviewSelected(true)">批准并执行</el-button></template></template>
       </el-dialog>
 
+      <el-dialog v-model="platformConnectionDialog" :title="editingPlatformConnection ? '编辑平台连接' : '新增平台连接'" width="680px" destroy-on-close>
+        <el-form :model="platformConnectionForm" label-width="140px">
+          <el-form-item label="标识"><el-input v-model="platformConnectionForm.key" placeholder="例如 modeling" /></el-form-item>
+          <el-form-item label="名称"><el-input v-model="platformConnectionForm.name" placeholder="例如 建模平台-测试环境" /></el-form-item>
+          <el-form-item label="平台地址"><el-input v-model="platformConnectionForm.baseUrl" placeholder="http://10.x.x.x:20191" /><p class="field-help">接口根地址（不带 /devp-2-1 之类的 Swagger 挂载目录）。</p></el-form-item>
+          <el-form-item label="认证方式"><el-select v-model="platformConnectionForm.authMode" class="full-width"><el-option v-for="m in platformAuthModes" :key="m.value" :label="m.label" :value="m.value" /></el-select></el-form-item>
+          <el-form-item v-if="platformConnectionForm.authMode !== 'Bearer'" :label="platformConnectionForm.authMode === 'SsoApp' ? '用户编号' : '登录账号'"><el-input v-model="platformConnectionForm.account" /></el-form-item>
+          <el-form-item v-if="platformConnectionForm.authMode === 'SsoApp'" label="应用 ID"><el-input v-model="platformConnectionForm.appId" /></el-form-item>
+          <el-form-item :label="platformSecretLabel"><el-input v-model="platformConnectionForm.secret" type="password" show-password autocomplete="new-password" :placeholder="editingPlatformConnection ? '留空表示不修改' : ''" /><p class="field-help">{{ platformSecretHelp }}</p></el-form-item>
+          <el-form-item label="Swagger 地址"><el-input v-model="platformConnectionForm.swaggerUrl" placeholder="留空使用默认地址，也可填 Swagger UI 页面地址" /><p class="field-help">默认 {{ platformConnectionForm.baseUrl || '{平台地址}' }}/devp-2-1/swagger/open-api/swagger.json；"导入接口"会读取该文档并按读写分类。</p></el-form-item>
+          <el-form-item label="启用"><el-switch v-model="platformConnectionForm.enabled" /></el-form-item>
+          <el-form-item label="允许提交写操作"><el-switch v-model="platformConnectionForm.allowWriteSubmissions" /><p class="field-help">默认关闭。开启后 AI 仍只能提交写操作审批单，每次都必须经人工批准后才会转发到平台。</p></el-form-item>
+          <el-alert v-if="platformConnectionForm.allowWriteSubmissions" title="写操作已开启：AI 提交的每一次平台写操作都会进入「平台 API 审批」，批准后立即发送到平台。" type="warning" show-icon :closable="false" />
+        </el-form>
+        <template #footer><el-button @click="platformConnectionDialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="savePlatformConnection">保存</el-button></template>
+      </el-dialog>
+
+      <el-dialog v-model="platformApiDialog" :title="`接口目录 - ${platformApiConnection?.name || ''}`" width="960px" top="5vh" destroy-on-close>
+        <div class="toolbar">
+          <div><p class="catalog-summary">共 {{ platformApiSummary.total }} 个接口：读 {{ platformApiSummary.Read }}（AI 可直接调用）· 写 {{ platformApiSummary.Write }}（需审批）· 屏蔽 {{ platformApiSummary.Blocked }}（AI 无法调用）。</p></div>
+          <div class="toolbar-actions">
+            <el-input v-model="platformApiKeyword" class="log-search" clearable placeholder="搜索接口 ID、路径或摘要" @keyup.enter="searchPlatformApis" />
+            <el-select v-model="platformApiKind" class="status-filter" @change="searchPlatformApis"><el-option label="全部分类" value="" /><el-option label="读" value="Read" /><el-option label="写" value="Write" /><el-option label="屏蔽" value="Blocked" /></el-select>
+          </div>
+        </div>
+        <el-table :data="pagedPlatformApis" stripe border height="520">
+          <el-table-column prop="method" label="方法" width="85" />
+          <el-table-column label="分类" width="90"><template #default="s"><el-tag :type="platformKindType(s.row.kind)" effect="plain">{{ platformKindName(s.row.kind) }}</el-tag></template></el-table-column>
+          <el-table-column prop="path" label="路径" min-width="250" show-overflow-tooltip />
+          <el-table-column prop="operationId" label="接口 ID" min-width="200" show-overflow-tooltip />
+          <el-table-column prop="tag" label="分组" width="120" show-overflow-tooltip />
+          <el-table-column prop="summary" label="摘要" min-width="200" show-overflow-tooltip />
+        </el-table>
+        <el-pagination class="pagination-panel element-pagination" v-model:current-page="platformApiPage" v-model:page-size="platformApiPageSize" :page-sizes="pageSizeOptions" :total="platformApis.length" layout="total, sizes, prev, pager, next" background />
+      </el-dialog>
+
+      <el-dialog v-model="platformApprovalDialog" :fullscreen="platformApprovalMaximized" :draggable="!platformApprovalMaximized" width="900px" class="detail-window approval-detail-window" overflow destroy-on-close>
+        <template #header><div class="dialog-header-row"><span class="dialog-header-title">平台 API 审批详情</span><el-button class="dialog-max-button" link type="primary" @click="toggleDetailMax('platformApprovalMaximized')"><el-icon><FullScreen /></el-icon>{{ platformApprovalMaximized ? ' 还原' : ' 全屏' }}</el-button></div></template>
+        <div v-if="selectedPlatformApproval" class="detail-dialog platform-approval-content">
+          <el-descriptions :column="2" border>
+            <el-descriptions-item label="工单 ID">{{ selectedPlatformApproval.id }}</el-descriptions-item><el-descriptions-item label="状态"><el-tag :type="approvalStatusType(selectedPlatformApproval.status)">{{ approvalStatusName(selectedPlatformApproval.status) }}</el-tag></el-descriptions-item>
+            <el-descriptions-item label="平台">{{ selectedPlatformApproval.connectionName || selectedPlatformApproval.connectionId }}</el-descriptions-item><el-descriptions-item label="接口">{{ selectedPlatformApproval.operationId }}</el-descriptions-item>
+            <el-descriptions-item label="请求" :span="2"><el-tag class="method-tag" :type="platformMethodType(selectedPlatformApproval.method)" effect="plain" size="small">{{ selectedPlatformApproval.method }}</el-tag>{{ selectedPlatformApproval.path }}{{ selectedPlatformApproval.query ? `?${selectedPlatformApproval.query}` : '' }}</el-descriptions-item>
+            <el-descriptions-item label="发起者">{{ selectedPlatformApproval.requestedBy }}</el-descriptions-item><el-descriptions-item label="审批者">{{ selectedPlatformApproval.reviewedBy || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="提交时间">{{ formatDate(selectedPlatformApproval.createdAtUtc) }}</el-descriptions-item><el-descriptions-item label="失效时间">{{ formatDate(selectedPlatformApproval.expiresAtUtc) }}</el-descriptions-item>
+            <el-descriptions-item label="审批时间">{{ formatDate(selectedPlatformApproval.reviewedAtUtc) }}</el-descriptions-item><el-descriptions-item label="执行时间">{{ formatDate(selectedPlatformApproval.executedAtUtc) }}</el-descriptions-item>
+            <el-descriptions-item label="审批意见" :span="2">{{ selectedPlatformApproval.reviewComment || '—' }}</el-descriptions-item>
+            <el-descriptions-item v-if="selectedPlatformApproval.executionError" label="执行错误" :span="2"><span class="error-text">{{ selectedPlatformApproval.executionError }}</span></el-descriptions-item>
+          </el-descriptions>
+          <el-alert v-if="selectedPlatformApproval.destructive && selectedPlatformApproval.status === 'Pending'" type="error" title="这是删除/退签类操作，发送到平台后不可撤销，请确认路径与参数无误。" show-icon :closable="false" />
+          <div v-if="selectedPlatformApproval.body" class="detail-section approval-sql-section"><h4>请求体</h4><pre class="sql-block">{{ prettyText(selectedPlatformApproval.body) }}</pre></div>
+          <div v-if="selectedPlatformApproval.responseBody" class="detail-section approval-sql-section"><h4>平台响应（HTTP {{ selectedPlatformApproval.responseStatusCode }}）</h4><pre class="sql-block">{{ prettyText(selectedPlatformApproval.responseBody) }}</pre></div>
+          <el-form v-if="selectedPlatformApproval.status === 'Pending'" label-position="top" class="approval-review-form"><el-form-item label="审批意见（可选）" class="approval-review-item"><el-input v-model="platformReviewComment" type="textarea" maxlength="500" show-word-limit resize="none" class="approval-review-textarea" /></el-form-item></el-form>
+        </div>
+        <template #footer><el-button @click="platformApprovalDialog=false">关闭</el-button><template v-if="selectedPlatformApproval?.status === 'Pending'"><el-button type="danger" :loading="saving" @click="reviewPlatformApproval(false)">拒绝</el-button><el-button type="success" :loading="saving" @click="reviewPlatformApproval(true)">批准并发送到平台</el-button></template></template>
+      </el-dialog>
+
       <el-dialog v-model="logDialog" :fullscreen="auditLogMaximized" :draggable="!auditLogMaximized" width="90%" class="detail-window log-dialog" overflow>
         <template #header><div class="dialog-header-row"><span class="dialog-header-title">运行日志完整数据</span><el-button class="dialog-max-button" link type="primary" @click="toggleDetailMax('auditLogMaximized')"><el-icon><FullScreen /></el-icon>{{ auditLogMaximized ? ' 还原' : ' 全屏' }}</el-button></div></template>
         <div v-if="selectedLog" class="detail-dialog">
@@ -824,9 +919,27 @@ export default {
     accessModes: [{ value: 0, label: '禁用' }, { value: 1, label: '只读' }, { value: 2, label: '写入需审批' }, { value: 3, label: '开发模式' }],
     logLevels: ['Trace', 'Debug', 'Information', 'Info', 'Warning', 'Warn', 'Error', 'Fatal'],
     logDateShortcuts: [{ text: '最近 15 分钟', value: () => [new Date(Date.now() - 15 * 60 * 1000), new Date()] }, { text: '最近 1 小时', value: () => [new Date(Date.now() - 60 * 60 * 1000), new Date()] }, { text: '最近 24 小时', value: () => [new Date(Date.now() - 24 * 60 * 60 * 1000), new Date()] }, { text: '最近 7 天', value: () => [new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), new Date()] }],
-    oauthScopeOptions: [{ value: 'gateway.datasource.read', label: '读取数据源', description: '查看可用项目和数据源标识' }, { value: 'gateway.query.execute', label: '执行只读查询', description: '运行受网关约束的 SELECT 查询' }, { value: 'gateway.change.submit', label: '提交变更工单', description: '提交写入 SQL 等待人工审批' }, { value: 'gateway.logs.read', label: '读取应用日志', description: '查询项目关联的本地、Seq 或远程日志' }, { value: 'gateway.metrics.read', label: '读取服务器指标', description: '查询项目关联的服务器监控数据' }]
+    oauthScopeOptions: [{ value: 'gateway.datasource.read', label: '读取数据源', description: '查看可用项目和数据源标识' }, { value: 'gateway.query.execute', label: '执行只读查询', description: '运行受网关约束的 SELECT 查询' }, { value: 'gateway.change.submit', label: '提交变更工单', description: '提交写入 SQL 等待人工审批' }, { value: 'gateway.logs.read', label: '读取应用日志', description: '查询项目关联的本地、Seq 或远程日志' }, { value: 'gateway.metrics.read', label: '读取服务器指标', description: '查询项目关联的服务器监控数据' }, { value: 'gateway.platform.read', label: '读取平台 API', description: '调用平台连接中分类为"读"的接口（不默认授予）', optional: true }, { value: 'gateway.platform.change.submit', label: '提交平台写操作', description: '把平台写操作提交为审批单，批准后才发送（不默认授予）', optional: true }],
+    platformAuthModes: [{ value: 'Password', label: '账号密码登录', secret: '密码' }, { value: 'SsoApp', label: 'SSO AI 应用（appId + appSecret）', secret: '应用密钥' }, { value: 'Bearer', label: '固定访问令牌', secret: '访问令牌' }],
+    platformConnections: [], platformConnectionDialog: false, editingPlatformConnection: null, platformConnectionForm: { key: '', name: '', baseUrl: '', authMode: 'Password', account: '', appId: '', secret: '', swaggerUrl: '', enabled: true, allowWriteSubmissions: false },
+    platformApiDialog: false, platformApiConnection: null, platformApis: [], platformApiKeyword: '', platformApiKind: '', platformApiPage: 1, platformApiPageSize: 50,
+    platformApprovals: [], platformApprovalFilter: 'all', platformApprovalKeyword: '', platformApprovalPage: 1, platformApprovalPageSize: 20, platformApprovalTotal: 0, platformApprovalDialog: false, selectedPlatformApproval: null, platformApprovalMaximized: false, platformReviewComment: ''
   }),
   computed: {
+    pagedPlatformApis () {
+      const start = (this.platformApiPage - 1) * this.platformApiPageSize
+      return this.platformApis.slice(start, start + this.platformApiPageSize)
+    },
+    platformApiSummary () {
+      return this.platformApis.reduce((summary, item) => { summary[item.kind] = (summary[item.kind] || 0) + 1; return summary }, { total: this.platformApis.length, Read: 0, Write: 0, Blocked: 0 })
+    },
+    platformSecretLabel () { return this.platformAuthModes.find(item => item.value === this.platformConnectionForm.authMode)?.secret || '密钥' },
+    platformSecretHelp () {
+      if (this.platformConnectionForm.authMode === 'SsoApp') return '平台登记的 AI 应用密钥（appSecret），网关用它与用户编号换取令牌。'
+      if (this.platformConnectionForm.authMode === 'Bearer') return '从已登录的浏览器请求头中复制的 access_token；过期后需要重新填写。'
+      return '平台登录密码，网关加密保存，登录时自动获取并刷新令牌。'
+    },
+    platformApprovalPageCount () { return Math.max(1, Math.ceil(this.platformApprovalTotal / this.platformApprovalPageSize)) },
     isAdmin () { return this.user?.roles?.includes('Administrator') },
     canOperate () { return this.isAdmin || this.user?.roles?.includes('Operator') },
     canApprove () { return this.isAdmin || this.user?.roles?.includes('Approver') },
@@ -1169,6 +1282,8 @@ export default {
       if (this.activeTab === 'realtimelogs') await this.loadLogSources()
       if (this.activeTab === 'monitoring') { await this.loadMonitorTargets(); await this.loadMetricSamples() }
       if (this.activeTab === 'approvals') await this.loadApprovals()
+      if (this.activeTab === 'platformapprovals') await this.loadPlatformApprovals()
+      if (this.activeTab === 'platformconnections') await this.loadPlatformConnections()
       if (this.activeTab === 'logs') await this.loadAuditLogs()
       if (this.activeTab === 'settings') await this.loadMaintenanceSettings()
       if (this.activeTab === 'users') await this.loadUsers()
@@ -1292,11 +1407,13 @@ export default {
         jobs.push(this.loadAuditLogMetrics())
         if (this.activeTab === 'logs') jobs.push(this.loadAuditLogs())
       }
-      if (this.canApprove && action.startsWith('change.')) {
+      if (this.canApprove && (action.startsWith('change.') || action.startsWith('platform.change.'))) {
         jobs.push(this.loadApprovalMetrics())
         if (this.activeTab === 'approvals') jobs.push(this.loadApprovals())
+        if (this.activeTab === 'platformapprovals') jobs.push(this.loadPlatformApprovals())
       }
-      if (this.canOperate && action.startsWith('datasource.')) jobs.push(this.loadDataSources())
+      if (this.canOperate && (action.startsWith('datasource.') || action.startsWith('platformconnection.') || action === 'platform.change.blocked')) jobs.push(this.loadDataSources())
+      if (this.canOperate && action.startsWith('platformconnection.') && this.activeTab === 'platformconnections') jobs.push(this.loadPlatformConnections())
       if (this.canOperate && (action.startsWith('project.') || action.startsWith('logsource.'))) jobs.push(this.loadResourceCatalog())
       if (this.canViewMetrics && (action.startsWith('monitor-target.') || action.startsWith('metrics.'))) {
         jobs.push(this.loadMonitorTargets())
@@ -1324,6 +1441,83 @@ export default {
     },
     async testDataSource (row) { try { const response = await axios.post(`/api/admin/datasources/${row.id}/test`); ElMessage({ type: response.data.success ? 'success' : 'error', message: response.data.message }) } catch (e) { this.error(e) } },
     async deleteDataSource (row) { try { await ElMessageBox.confirm(`确定删除 ${row.name}？`); await axios.delete(`/api/admin/datasources/${row.id}`); await this.loadDataSources() } catch (e) { if (!this.isCanceled(e)) this.error(e) } },
+    async loadPlatformConnections () { this.platformConnections = (await axios.get('/api/admin/platform-connections')).data },
+    platformAuthName (value) { return this.platformAuthModes.find(item => item.value === value)?.label || value },
+    openPlatformConnection (row) {
+      this.editingPlatformConnection = row || null
+      this.platformConnectionForm = row
+        ? { key: row.key, name: row.name, baseUrl: row.baseUrl, authMode: row.authMode, account: row.account || '', appId: row.appId || '', secret: '', swaggerUrl: row.swaggerUrl || '', enabled: row.enabled, allowWriteSubmissions: row.allowWriteSubmissions }
+        : { key: '', name: '', baseUrl: '', authMode: 'Password', account: '', appId: '', secret: '', swaggerUrl: '', enabled: true, allowWriteSubmissions: false }
+      this.platformConnectionDialog = true
+    },
+    async savePlatformConnection () {
+      if (!this.editingPlatformConnection && this.platformConnectionForm.allowWriteSubmissions) {
+        try { await ElMessageBox.confirm('确定在创建时就允许 AI 提交写操作？写操作仍需人工逐单审批后才会发送到平台。', '开启写操作', { type: 'warning' }) } catch (e) { return }
+      }
+      this.saving = true
+      try {
+        const payload = { ...this.platformConnectionForm, key: this.platformConnectionForm.key.trim(), swaggerUrl: this.platformConnectionForm.swaggerUrl.trim() || null }
+        if (this.editingPlatformConnection) await axios.put(`/api/admin/platform-connections/${this.editingPlatformConnection.id}`, payload)
+        else await axios.post('/api/admin/platform-connections', payload)
+        this.platformConnectionDialog = false
+        await this.loadPlatformConnections()
+        ElMessage.success(this.platformConnectionForm.allowWriteSubmissions ? '已保存，写操作已开启（仍需逐单审批）' : '已保存')
+      } catch (e) { this.error(e) } finally { this.saving = false }
+    },
+    async testPlatformConnection (row) { try { const response = await axios.post(`/api/admin/platform-connections/${row.id}/test`); ElMessage({ type: response.data.success ? 'success' : 'error', message: response.data.message, duration: response.data.success ? 3000 : 8000 }) } catch (e) { this.error(e) } },
+    async importPlatformApis (row) {
+      try {
+        await ElMessageBox.confirm('将从平台下载 Swagger 文档并重新分类全部接口，确定继续？')
+        const response = await axios.post(`/api/admin/platform-connections/${row.id}/import-api`)
+        const counts = response.data
+        await this.loadPlatformConnections()
+        ElMessage.success(`已导入 ${counts.total} 个接口：读 ${counts.read} / 写 ${counts.write} / 屏蔽 ${counts.blocked}`)
+      } catch (e) { if (!this.isCanceled(e)) this.error(e) }
+    },
+    async deletePlatformConnection (row) { try { await ElMessageBox.confirm(`确定删除 ${row.name}？接口目录会一并删除，历史审批记录保留。`); await axios.delete(`/api/admin/platform-connections/${row.id}`); await this.loadPlatformConnections() } catch (e) { if (!this.isCanceled(e)) this.error(e) } },
+    async openPlatformApiCatalog (row) {
+      this.platformApiConnection = row
+      this.platformApiKeyword = ''
+      this.platformApiKind = ''
+      this.platformApiPage = 1
+      this.platformApiDialog = true
+      await this.loadPlatformApis()
+    },
+    async loadPlatformApis () {
+      if (!this.platformApiConnection) return
+      const params = { connectionId: this.platformApiConnection.id }
+      if (this.platformApiKind) params.kind = this.platformApiKind
+      const keyword = this.platformApiKeyword.trim()
+      if (keyword) params.keyword = keyword
+      this.platformApis = (await axios.get('/api/platform/apis', { params })).data
+    },
+    async searchPlatformApis () { this.platformApiPage = 1; await this.loadPlatformApis() },
+    platformKindName (kind) { return ({ Read: '读', Write: '写', Blocked: '屏蔽' })[kind] || kind },
+    platformKindType (kind) { return ({ Read: 'success', Write: 'warning', Blocked: 'info' })[kind] || 'info' },
+    platformMethodType (method) { return ({ GET: 'success', POST: 'primary', PUT: 'warning', DELETE: 'danger', PATCH: 'warning' })[method] || 'info' },
+    prettyText (text) { try { return JSON.stringify(JSON.parse(text), null, 2) } catch (e) { return text } },
+    async loadPlatformApprovals () {
+      const response = await axios.get('/api/approvals/platform', { params: { status: this.platformApprovalFilter === 'all' ? undefined : this.platformApprovalFilter, keyword: this.platformApprovalKeyword.trim() || undefined, page: this.platformApprovalPage, pageSize: this.platformApprovalPageSize } })
+      this.platformApprovals = response.data.items
+      this.platformApprovalTotal = response.data.total
+    },
+    async searchPlatformApprovals () { this.platformApprovalPage = 1; await this.loadPlatformApprovals() },
+    async resetPlatformApprovalSearch () { this.platformApprovalFilter = 'all'; this.platformApprovalKeyword = ''; this.platformApprovalPage = 1; await this.loadPlatformApprovals() },
+    async platformApprovalSizeChanged () { this.platformApprovalPage = 1; await this.loadPlatformApprovals() },
+    async changePlatformApprovalPage (page) { if (page < 1 || page > this.platformApprovalPageCount || page === this.platformApprovalPage) return; this.platformApprovalPage = page; await this.loadPlatformApprovals() },
+    async openPlatformApproval (row) { try { this.selectedPlatformApproval = (await axios.get(`/api/approvals/platform/${row.id}`)).data; this.platformReviewComment = ''; this.platformApprovalDialog = true } catch (e) { this.error(e) } },
+    async reviewPlatformApproval (approved) {
+      if (!this.selectedPlatformApproval) return
+      this.saving = true
+      try {
+        const result = (await axios.post(`/api/approvals/platform/${this.selectedPlatformApproval.id}/review`, { approved, comment: this.platformReviewComment })).data
+        this.platformApprovalDialog = false
+        await this.loadPlatformApprovals()
+        if (!approved) ElMessage.success('已拒绝，请求未发送到平台')
+        else if (result.status === 'Succeeded') ElMessage.success(`已批准并执行（HTTP ${result.responseStatusCode}）`)
+        else ElMessage.error(`已批准但平台执行失败：${result.executionError || `HTTP ${result.responseStatusCode}`}`)
+      } catch (e) { this.error(e) } finally { this.saving = false }
+    },
     openProject (row) {
       this.editingProject = row || null
       this.projectForm = row ? { code: row.code, name: row.name, description: row.description, enabled: row.enabled, dataSourceIds: row.dataSources.map(item => item.id), logSourceIds: row.logSources.map(item => item.id), monitorTargetIds: (row.monitorTargets || []).map(item => item.id) } : { code: '', name: '', description: '', enabled: true, dataSourceIds: [], logSourceIds: [], monitorTargetIds: [] }
@@ -1831,7 +2025,7 @@ export default {
     async deleteUser (row) { try { await ElMessageBox.confirm(`确定永久删除用户 ${row.userName}？已有审批或审计历史的用户将被拒绝删除，请改为禁用。`, '删除用户', { type: 'warning', confirmButtonText: '永久删除' }); await axios.delete(`/api/admin/users/${row.id}`); await this.loadUsers(); ElMessage.success('用户已删除') } catch (e) { if (!this.isCanceled(e)) this.error(e) } },
     openClientDialog (row) {
       this.editingClient = row || null
-      this.clientForm = row ? { displayName: row.displayName || '', scopes: [...(row.scopes || [])] } : { displayName: 'Local AI Client', scopes: this.oauthScopeOptions.map(item => item.value) }
+      this.clientForm = row ? { displayName: row.displayName || '', scopes: [...(row.scopes || [])] } : { displayName: 'Local AI Client', scopes: this.oauthScopeOptions.filter(item => !item.optional).map(item => item.value) }
       this.clientDialog = true
     },
     async saveClient () {
@@ -1877,7 +2071,7 @@ export default {
     riskType (risk) { return ({ Low: 'success', Medium: 'warning', High: 'danger', Critical: 'danger' })[risk] || 'info' },
     outcomeName (outcome) { return ({ success: '成功', failure: '失败', pending: '待处理', rejected: '已拒绝' })[outcome] || outcome },
     outcomeType (outcome) { return ({ success: 'success', failure: 'danger', pending: 'warning', rejected: 'danger' })[outcome] || 'info' },
-    actionName (action) { return ({ 'system.setup': '系统初始化', 'auth.login': '用户登录', 'auth.logout': '用户退出', 'auth.admin-password-reset.verify': '校验管理员重置口令', 'auth.admin-password-reset': '重置管理员登录密码', 'settings.admin-recovery.update': '修改管理员重置口令', 'query.execute': 'AI 只读查询', 'query.blocked': '黑名单拦截查询', 'change.submit': '提交 SQL 工单', 'change.review': '审核 SQL 工单', 'change.execute': '执行 SQL 变更', 'datasource.create': '创建数据源', 'datasource.update': '更新数据源', 'datasource.delete': '删除数据源', 'datasource.test': '测试数据源', 'project.create': '创建项目', 'project.update': '更新项目', 'project.delete': '删除项目', 'logsource.create': '创建日志源', 'logsource.update': '更新日志源', 'logsource.delete': '删除日志源', 'logsource.test': '测试日志源', 'log.query': '读取应用日志', 'settings.maintenance.update': '更新系统设置', 'maintenance.cleanup': '清理日志与记录', 'user.create': '创建用户', 'user.update': '更新用户', 'user.delete': '删除用户', 'oauth-client.create': '创建 OAuth2 客户端', 'oauth-client.delete': '吊销 OAuth2 客户端' })[action] || action },
+    actionName (action) { return ({ 'system.setup': '系统初始化', 'auth.login': '用户登录', 'auth.logout': '用户退出', 'auth.admin-password-reset.verify': '校验管理员重置口令', 'auth.admin-password-reset': '重置管理员登录密码', 'settings.admin-recovery.update': '修改管理员重置口令', 'query.execute': 'AI 只读查询', 'query.blocked': '黑名单拦截查询', 'change.submit': '提交 SQL 工单', 'change.review': '审核 SQL 工单', 'change.execute': '执行 SQL 变更', 'datasource.create': '创建数据源', 'datasource.update': '更新数据源', 'datasource.delete': '删除数据源', 'datasource.test': '测试数据源', 'project.create': '创建项目', 'project.update': '更新项目', 'project.delete': '删除项目', 'logsource.create': '创建日志源', 'logsource.update': '更新日志源', 'logsource.delete': '删除日志源', 'logsource.test': '测试日志源', 'log.query': '读取应用日志', 'settings.maintenance.update': '更新系统设置', 'maintenance.cleanup': '清理日志与记录', 'user.create': '创建用户', 'user.update': '更新用户', 'user.delete': '删除用户', 'oauth-client.create': '创建 OAuth2 客户端', 'oauth-client.delete': '吊销 OAuth2 客户端', 'platform.read': 'AI 调用平台读接口', 'platform.change.submit': '提交平台写操作工单', 'platform.change.blocked': '写操作未开启被拦截', 'platform.change.review': '审核平台写操作', 'platform.change.execute': '执行平台写操作', 'platformconnection.create': '创建平台连接', 'platformconnection.update': '更新平台连接', 'platformconnection.delete': '删除平台连接', 'platformconnection.test': '测试平台连接', 'platformconnection.import': '导入平台接口目录', 'platformconnection.write-enable': '开启平台写操作', 'platformconnection.write-disable': '关闭平台写操作' })[action] || action },
     isCanceled (e) { return e === 'cancel' || e === 'close' || e?.message === 'cancel' || e?.message === 'close' }
   }
 }

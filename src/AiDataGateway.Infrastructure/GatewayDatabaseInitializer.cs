@@ -19,6 +19,7 @@ public sealed class GatewayDatabaseInitializer(
         await EnsureProjectAndLogTablesAsync(cancellationToken);
         await EnsureMonitoringTablesAsync(cancellationToken);
         await EnsureToolboxTablesAsync(cancellationToken);
+        await EnsurePlatformTablesAsync(cancellationToken);
         foreach (var role in GatewayRoles.All)
         {
             if (!await roleManager.RoleExistsAsync(role))
@@ -141,6 +142,84 @@ public sealed class GatewayDatabaseInitializer(
             """, cancellationToken);
         await dbContext.Database.ExecuteSqlRawAsync(
             "CREATE INDEX IF NOT EXISTS \"IX_GatewayToolboxWebHookDeliveries_WebHookId_Id\" ON \"GatewayToolboxWebHookDeliveries\" (\"WebHookId\", \"Id\")", cancellationToken);
+    }
+
+    private async Task EnsurePlatformTablesAsync(CancellationToken cancellationToken)
+    {
+        await dbContext.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS "GatewayPlatformConnections" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_GatewayPlatformConnections" PRIMARY KEY,
+                "Key" TEXT NOT NULL,
+                "Name" TEXT NOT NULL,
+                "BaseUrl" TEXT NOT NULL,
+                "AuthMode" TEXT NOT NULL,
+                "Language" TEXT NOT NULL,
+                "Account" TEXT NOT NULL,
+                "AppId" TEXT NOT NULL,
+                "ProtectedSecret" TEXT NOT NULL,
+                "SwaggerUrl" TEXT NULL,
+                "AllowWriteSubmissions" INTEGER NOT NULL,
+                "Enabled" INTEGER NOT NULL,
+                "ProtectedAccessToken" TEXT NOT NULL,
+                "TokenExpiresAtUtc" TEXT NULL,
+                "SchemasJson" TEXT NOT NULL,
+                "ImportedAtUtc" TEXT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "UpdatedAtUtc" TEXT NOT NULL
+            )
+            """, cancellationToken);
+        await dbContext.Database.ExecuteSqlRawAsync(
+            "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_GatewayPlatformConnections_Key\" ON \"GatewayPlatformConnections\" (\"Key\")", cancellationToken);
+
+        await dbContext.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS "GatewayPlatformApiOperations" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_GatewayPlatformApiOperations" PRIMARY KEY AUTOINCREMENT,
+                "ConnectionId" TEXT NOT NULL,
+                "Method" TEXT NOT NULL,
+                "Path" TEXT NOT NULL,
+                "OperationId" TEXT NOT NULL,
+                "Summary" TEXT NOT NULL,
+                "Tag" TEXT NOT NULL,
+                "Kind" TEXT NOT NULL,
+                "RequiresAuth" INTEGER NOT NULL,
+                "ParametersJson" TEXT NOT NULL,
+                "RequestBodyJson" TEXT NOT NULL,
+                "ResponsesJson" TEXT NOT NULL
+            )
+            """, cancellationToken);
+        await dbContext.Database.ExecuteSqlRawAsync(
+            "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_GatewayPlatformApiOperations_ConnectionId_Method_Path\" ON \"GatewayPlatformApiOperations\" (\"ConnectionId\", \"Method\", \"Path\")", cancellationToken);
+
+        await dbContext.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS "GatewayPlatformChangeRequests" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_GatewayPlatformChangeRequests" PRIMARY KEY,
+                "ConnectionId" TEXT NOT NULL,
+                "OperationId" TEXT NOT NULL,
+                "Method" TEXT NOT NULL,
+                "Path" TEXT NOT NULL,
+                "Query" TEXT NULL,
+                "Body" TEXT NULL,
+                "Destructive" INTEGER NOT NULL,
+                "RequestedBy" TEXT NOT NULL,
+                "ReviewedBy" TEXT NULL,
+                "ReviewComment" TEXT NULL,
+                "Status" TEXT NOT NULL,
+                "CreatedAtUtc" TEXT NOT NULL,
+                "ExpiresAtUtc" TEXT NOT NULL,
+                "ReviewedAtUtc" TEXT NULL,
+                "ExecutedAtUtc" TEXT NULL,
+                "ResponseStatusCode" INTEGER NULL,
+                "ResponseBody" TEXT NULL,
+                "ExecutionError" TEXT NULL
+            )
+            """, cancellationToken);
+        await dbContext.Database.ExecuteSqlRawAsync(
+            "CREATE INDEX IF NOT EXISTS \"IX_GatewayPlatformChangeRequests_Status_CreatedAtUtc\" ON \"GatewayPlatformChangeRequests\" (\"Status\", \"CreatedAtUtc\")", cancellationToken);
+        await dbContext.Database.ExecuteSqlRawAsync(
+            "CREATE INDEX IF NOT EXISTS \"IX_GatewayPlatformChangeRequests_ConnectionId\" ON \"GatewayPlatformChangeRequests\" (\"ConnectionId\")", cancellationToken);
     }
 
     private async Task EnsureMaintenanceSettingsAsync(CancellationToken cancellationToken)

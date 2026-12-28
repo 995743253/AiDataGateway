@@ -624,3 +624,13 @@ html.dark .beautify-viewer { background: #0c1a2e; border-color: #22374f; }
 .auth-card .el-checkbox { margin: 0 0 12px; }
 .admin-reset-form { margin-top: 18px; }
 .admin-recovery-card .el-alert { margin-bottom: 18px; }
+
+/* Platform API connections */
+.cell-secondary { margin-left: 4px; color: #778399; font-size: 12px; }
+.method-tag { flex: 0 0 auto; margin-right: 8px; width: 64px; justify-content: center; }
+.catalog-summary { margin: 0; color: #606266; }
+
+/* Platform approval detail: the number of sections varies (warning, body, response), so rows size to content and the body scrolls. */
+.platform-approval-content { flex: 1 1 auto; width: 100%; min-height: 0; display: grid; align-content: start; gap: 18px; grid-auto-rows: max-content; overflow: auto; }
+.platform-approval-content .approval-sql-section .sql-block { flex: 0 0 auto; min-height: 0; max-height: 330px; }
+.platform-approval-content .approval-review-item { min-height: 110px; }

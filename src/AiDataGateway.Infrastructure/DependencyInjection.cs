@@ -1,4 +1,5 @@
 using AiDataGateway.Application.Abstractions;
+using AiDataGateway.Application.Platform;
 using AiDataGateway.Domain.DataSources;
 using AiDataGateway.Infrastructure.Databases;
 using AiDataGateway.Infrastructure.Identity;
@@ -95,6 +96,9 @@ public static class DependencyInjection
         services.AddScoped<IGatewayDataCleaner, GatewayDataCleaner>();
         services.AddScoped<IUserHistoryChecker, UserHistoryChecker>();
         services.AddScoped<IToolboxWebHookRepository, ToolboxWebHookRepository>();
+        services.AddScoped<IPlatformConnectionRepository, PlatformConnectionRepository>();
+        services.AddScoped<IPlatformApiOperationRepository, PlatformApiOperationRepository>();
+        services.AddScoped<IPlatformChangeRequestRepository, PlatformChangeRequestRepository>();
         services.AddSingleton<MaintenanceScheduleSignal>();
         services.AddSingleton<IMaintenanceScheduleNotifier>(services => services.GetRequiredService<MaintenanceScheduleSignal>());
         services.AddHostedService<GatewayCleanupBackgroundService>();
@@ -104,6 +108,7 @@ public static class DependencyInjection
         services.AddSingleton<GatewayExtensionManager>();
         services.AddSingleton<IDatabaseAdapterFactory, DatabaseAdapterFactory>();
         services.AddHttpClient("AiDataGateway.Seq", client => client.Timeout = TimeSpan.FromSeconds(30));
+        services.AddHttpClient(PlatformApiClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30));
         services.AddSingleton<ILogSourceAdapter, LocalNLogSourceAdapter>();
         services.AddSingleton<ILogSourceAdapter, SeqLogSourceAdapter>();
         services.AddSingleton<ILogSourceAdapter, RemoteAgentLogSourceAdapter>();

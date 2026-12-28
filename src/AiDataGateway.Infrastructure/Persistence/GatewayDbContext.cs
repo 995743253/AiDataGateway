@@ -28,10 +28,63 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<ProjectMonitorTargetLink> ProjectMonitorTargets => Set<ProjectMonitorTargetLink>();
     public DbSet<Domain.Toolbox.WebHookDefinition> ToolboxWebHooks => Set<Domain.Toolbox.WebHookDefinition>();
     public DbSet<Domain.Toolbox.WebHookDelivery> ToolboxWebHookDeliveries => Set<Domain.Toolbox.WebHookDelivery>();
+    public DbSet<Domain.Platform.PlatformConnection> PlatformConnections => Set<Domain.Platform.PlatformConnection>();
+    public DbSet<Domain.Platform.PlatformApiOperation> PlatformApiOperations => Set<Domain.Platform.PlatformApiOperation>();
+    public DbSet<Domain.Platform.PlatformChangeRequest> PlatformChangeRequests => Set<Domain.Platform.PlatformChangeRequest>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+
+        builder.Entity<Domain.Platform.PlatformConnection>(entity =>
+        {
+            entity.ToTable("GatewayPlatformConnections");
+            entity.HasKey(item => item.Id);
+            entity.HasIndex(item => item.Key).IsUnique();
+            entity.Property(item => item.Key).HasMaxLength(100).IsRequired();
+            entity.Property(item => item.Name).HasMaxLength(200).IsRequired();
+            entity.Property(item => item.BaseUrl).HasMaxLength(500).IsRequired();
+            entity.Property(item => item.AuthMode).HasConversion<string>().HasMaxLength(30);
+            entity.Property(item => item.Language).HasMaxLength(20).IsRequired();
+            entity.Property(item => item.Account).HasMaxLength(200).IsRequired();
+            entity.Property(item => item.AppId).HasMaxLength(200).IsRequired();
+            entity.Property(item => item.ProtectedSecret).IsRequired();
+            entity.Property(item => item.SwaggerUrl).HasMaxLength(1_000);
+            entity.Property(item => item.ProtectedAccessToken).IsRequired();
+            entity.Property(item => item.SchemasJson).IsRequired();
+        });
+
+        builder.Entity<Domain.Platform.PlatformApiOperation>(entity =>
+        {
+            entity.ToTable("GatewayPlatformApiOperations");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedOnAdd();
+            entity.HasIndex(item => new { item.ConnectionId, item.Method, item.Path }).IsUnique();
+            entity.Property(item => item.Method).HasMaxLength(10).IsRequired();
+            entity.Property(item => item.Path).HasMaxLength(500).IsRequired();
+            entity.Property(item => item.OperationId).HasMaxLength(200).IsRequired();
+            entity.Property(item => item.Summary).HasMaxLength(1_000).IsRequired();
+            entity.Property(item => item.Tag).HasMaxLength(100).IsRequired();
+            entity.Property(item => item.Kind).HasConversion<string>().HasMaxLength(20);
+            entity.Property(item => item.ParametersJson).IsRequired();
+            entity.Property(item => item.RequestBodyJson).IsRequired();
+            entity.Property(item => item.ResponsesJson).IsRequired();
+        });
+
+        builder.Entity<Domain.Platform.PlatformChangeRequest>(entity =>
+        {
+            entity.ToTable("GatewayPlatformChangeRequests");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.OperationId).HasMaxLength(200).IsRequired();
+            entity.Property(item => item.Method).HasMaxLength(10).IsRequired();
+            entity.Property(item => item.Path).HasMaxLength(2_000).IsRequired();
+            entity.Property(item => item.RequestedBy).HasMaxLength(200).IsRequired();
+            entity.Property(item => item.ReviewedBy).HasMaxLength(200);
+            entity.Property(item => item.ReviewComment).HasMaxLength(2_000);
+            entity.Property(item => item.Status).HasConversion<string>().HasMaxLength(30);
+            entity.HasIndex(item => new { item.Status, item.CreatedAtUtc });
+            entity.HasIndex(item => item.ConnectionId);
+        });
 
         builder.Entity<Domain.Toolbox.WebHookDefinition>(entity =>
         {

@@ -116,6 +116,12 @@ Authorization: Bearer <ACCESS_TOKEN>
 | `POST` | `/api/gateway/sql/validate` | Bearer Token | 分析 SQL 风险 |
 | `POST` | `/api/gateway/query` | `gateway.query.execute` | 执行只读 SQL |
 | `POST` | `/api/gateway/changes` | `gateway.change.submit` | 提交写操作审批单 |
+| `GET` | `/api/platform/connections` | `gateway.platform.read` | 列出已启用的平台连接 |
+| `GET` | `/api/platform/apis?connectionId=GUID&keyword=&kind=Read` | `gateway.platform.read` | 检索平台接口目录 |
+| `GET` | `/api/platform/apis/describe?connectionId=GUID&operationId=` | `gateway.platform.read` | 查看平台接口参数与请求/响应结构 |
+| `POST` | `/api/platform/read` | `gateway.platform.read` | 调用分类为 Read 的平台接口 |
+| `POST` | `/api/platform/changes` | `gateway.platform.change.submit` | 提交平台写操作审批单 |
+| `GET` | `/api/platform/changes/{id}` | `gateway.platform.read` 或 `gateway.platform.change.submit` | 查询平台审批单状态 |
 
 ## 4. 健康检查
 
@@ -402,6 +408,117 @@ HTTP API 当前不提供 AI 工单状态接口；使用 MCP 的 AI 可调用只�
 
 审批单默认有效期为 15 分钟，管理员可在“系统设置”中配置 1–10080 分钟。修改只影响之后新建的审批单。
 
+## 8.1 平台 API（外部建模平台）
+
+管理员在“平台 API”页登记外部平台连接（地址、认证方式、凭据）并导入其 Swagger 文档后，网关把每个平台接口分类为：
+
+| `kind` | 含义 |
+|---|---|
+| `Read` | 建模域内的只读接口，AI 可直接调用 |
+| `Write` | 建模域内的写接口，只能提交审批单；且连接必须由管理员开启“允许提交写操作” |
+| `Blocked` | 建模域之外的接口（账号、SSO、用户、令牌等），AI 无法通过网关调用 |
+
+平台查询大量使用 POST，因此分类按接口语义而不是 HTTP 方法进行；默认拒绝，只有明确识别为读的接口才归入 `Read`。
+
+平台 Scope 不在默认授权内，需要在“OAuth2 客户端”页为客户端显式勾选：`gateway.platform.read`（发现与读取）、`gateway.platform.change.submit`（提交写操作、查询审批单状态）。
+
+**解析连接与接口：**
+
+```http
+GET /api/platform/connections
+Authorization: Bearer <ACCESS_TOKEN>
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "key": "modeling",
+      "name": "建模平台",
+      "baseUrl": "http://10.0.0.1:20191",
+      "authMode": "Password",
+      "allowWriteSubmissions": false,
+      "enabled": true,
+      "apiCounts": { "total": 716, "read": 55, "write": 100, "blocked": 561 }
+    }
+  ]
+}
+```
+
+响应永远不包含凭据和令牌。`apiCounts.total` 为 0 表示管理员尚未导入接口目录。
+
+```http
+GET /api/platform/apis?connectionId={id}&kind=Read&keyword=Enumeration
+GET /api/platform/apis/describe?connectionId={id}&operationId=Enumeration-GetAllEnumeration
+```
+
+`describe` 返回 `parameters`（路径/查询参数）、`requestBody`（`contentType` 与展开 `$ref` 后的 `schema`）和 `responses`，AI 据此构造参数。
+
+**调用读接口：**
+
+```http
+POST /api/platform/read
+Authorization: Bearer <ACCESS_TOKEN>
+Content-Type: application/json
+
+{
+  "connectionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  "operationId": "Table-GetMeta",
+  "pathParams": { "name": "CUS_machine_working_info" },
+  "query": {},
+  "body": null
+}
+```
+
+`pathParams` 必须覆盖路径中的全部 `{占位符}`；`query`、`body` 只能使用接口声明的参数和结构，多余的键会被拒绝。返回：
+
+```json
+{
+  "httpStatusCode": 200,
+  "success": true,
+  "platformCode": 0,
+  "errorMessage": null,
+  "body": { "code": 0, "result": { } },
+  "rawBody": null,
+  "truncated": false,
+  "durationMs": 42
+}
+```
+
+`kind` 为 `Write` 或 `Blocked` 的接口调用返回 `400`；响应体超过 256 KB 时截断并置 `truncated=true`。
+
+**提交平台写操作：**
+
+```http
+POST /api/platform/changes
+Authorization: Bearer <ACCESS_TOKEN>
+Content-Type: application/json
+
+{
+  "connectionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  "operationId": "Enumeration-CreateEnumeration",
+  "body": { "name": "Priority", "displayName": "优先级" }
+}
+```
+
+```http
+HTTP/1.1 202 Accepted
+Location: /api/platform/changes/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+```
+
+```json
+{
+  "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+  "status": "Pending",
+  "method": "POST",
+  "path": "/meta/Enumeration",
+  "expiresAtUtc": "2026-12-28T05:30:00+00:00"
+}
+```
+
+连接未开启“允许提交写操作”时返回 `400`。审批通过前请求不会离开网关；管理员在“平台 API 审批”页批准后网关才转发，执行结果通过 `GET /api/platform/changes/{id}` 读取（`status`、`responseStatusCode`、`responseBody`、`executionError`）。与 SQL 工单一样：收到 `202` 即停止执行链，不得轮询，不得声称操作已执行。
+
 ## 9. SQL 安全策略
 
 | SQL 类型 | 行为 |
@@ -577,6 +694,18 @@ AI 不得使用注释、编码、存储过程、数据库特有语法或其他�
 9. 默认只读取完成任务所需的最少列和最少数据，不使用 SELECT *，避免查询敏感字段。
 ```
 
+平台 API 的对应规则：
+
+```text
+你通过 AiDataGateway 访问外部建模平台。
+
+1. 先调用 list_platform_connections，并只使用返回的 connectionId；apiCounts.total 为 0 时提示管理员先导入接口目录。
+2. 用 search_platform_apis 找接口、describe_platform_api 看参数结构，只按声明的参数传值。
+3. kind=Read 的接口才能用 call_platform_read 直接调用；kind=Write 的接口只能用 submit_platform_change 提交审批，收到 Pending/202 后必须停止。
+4. kind=Blocked 的接口不可用，不得寻找替代路径；报"does not accept write submissions"说明管理员未开启写操作，不得换连接或接口绕过。
+5. 结果 success=false 或 truncated=true 时必须告诉用户；不得索取平台账号密码，凭据只由管理员在网关页面填写。
+```
+
 ## 13. 最小调用顺序
 
 ```text
@@ -591,6 +720,20 @@ isReadOnly = true                 isReadOnly = false
 POST /api/gateway/query           POST /api/gateway/changes
     ↓                                  ↓
 返回查询结果                       返回 Pending，等待人工审批
+```
+
+平台 API 的调用顺序：
+
+```text
+GET /api/platform/connections
+    ↓
+GET /api/platform/apis → GET /api/platform/apis/describe
+    ↓
+kind = Read                        kind = Write（连接已开启写操作）
+    ↓                                  ↓
+POST /api/platform/read            POST /api/platform/changes
+    ↓                                  ↓
+返回平台响应                        返回 Pending，等待人工审批
 ```
 
 ## 14. 管理端实时接口（不得注册为 AI 工具）
@@ -610,6 +753,9 @@ POST /api/gateway/query           POST /api/gateway/changes
 | `DELETE` | `/api/admin/users/{id}` | 永久删除无历史记录的非当前、非最后管理员账号 |
 | `DELETE` | `/api/admin/oauth-clients/{clientId}` | 吊销客户端并删除关联授权和 Token |
 | `PUT` | `/api/admin/oauth-clients/{clientId}` | 修改客户端显示名称和 Scope；撤销旧 Token，不改变 Secret |
+| `GET/POST/PUT/DELETE` | `/api/admin/platform-connections` | 管理平台连接（地址、认证方式、凭据、写操作开关）；`POST /{id}/test` 测试连接，`POST /{id}/import-api` 导入并分类接口目录 |
+| `GET` | `/api/approvals/platform?status=Pending&keyword=&connectionId=GUID` | 分页查询平台写操作审批单 |
+| `POST` | `/api/approvals/platform/{id}/review` | 人工批准（转发到平台）或拒绝 |
 | `GET` | `/api/events` | 建立 SSE 长连接，接收表变更通知 |
 
 `/api/events` 由服务端在业务数据提交后主动发送 `gateway-change` 事件。管理页面收到事件后按动作类型刷新审批、日志、数据源、用户或 OAuth2 客户端列表，不使用定时轮询。

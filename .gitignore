@@ -36,6 +36,9 @@ src/AiDataGateway.Installer/Payload/*.zip
 Doc/*.docx
 dom*.html
 
+# Real modeling-platform catalog for local regression tests only; it is customer material and is never committed
+tests/AiDataGateway.Tests/Fixtures/platform-open-api.swagger.json
+
 # local diagnostics scripts
 check-eventlog.ps1
 fix-display.py

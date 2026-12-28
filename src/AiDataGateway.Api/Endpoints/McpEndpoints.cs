@@ -8,7 +8,9 @@ using AiDataGateway.Application.Sql;
 using AiDataGateway.Application.Projects;
 using AiDataGateway.Application.Logs;
 using AiDataGateway.Application.Monitoring;
+using AiDataGateway.Application.Platform;
 using AiDataGateway.Domain.Approvals;
+using AiDataGateway.Domain.Platform;
 using AiDataGateway.Infrastructure.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using OpenIddict.Validation.AspNetCore;
@@ -29,7 +31,7 @@ internal static class McpEndpoints
             token_endpoint = new Uri(baseAddress, "/connect/token").ToString(),
             grant_types_supported = new[] { "client_credentials" },
             token_endpoint_auth_methods_supported = new[] { "client_secret_post" },
-            scopes_supported = GatewayScopes.AiClientDefaults
+            scopes_supported = GatewayScopes.Selectable
         }));
 
         endpoints.MapGet("/.well-known/oauth-protected-resource", () => Results.Ok(new
@@ -37,7 +39,7 @@ internal static class McpEndpoints
             resource = new Uri(baseAddress, "/mcp").ToString(),
             authorization_servers = new[] { baseAddress.ToString().TrimEnd('/') },
             bearer_methods_supported = new[] { "header" },
-            scopes_supported = GatewayScopes.AiClientDefaults
+            scopes_supported = GatewayScopes.Selectable
         }));
 
         endpoints.MapPost("/mcp", HandleAsync).RequireAuthorization(new AuthorizeAttribute
@@ -59,6 +61,7 @@ internal static class McpEndpoints
         LogSourceService logs,
         MonitoringService monitoring,
         GatewayExtensionManager extensions,
+        PlatformAccessService platform,
         CancellationToken cancellationToken)
     {
         if (context.User.Identity?.IsAuthenticated != true ||
@@ -116,7 +119,7 @@ internal static class McpEndpoints
                     "initialize" => RpcResult(id, Initialize(root)),
                     "ping" => RpcResult(id, new { }),
                     "tools/list" => RpcResult(id, new { tools = ListTools(context, extensions) }),
-                    "tools/call" => await CallToolAsync(id, root, context, dataSources, queries, submissions, changes, projects, logs, monitoring, extensions, cancellationToken),
+                    "tools/call" => await CallToolAsync(id, root, context, dataSources, queries, submissions, changes, projects, logs, monitoring, extensions, platform, cancellationToken),
                     _ => RpcError(id, -32601, "Method not found", method)
                 };
             }
@@ -143,7 +146,7 @@ internal static class McpEndpoints
             protocolVersion = negotiatedVersion,
             capabilities = new { tools = new { listChanged = true } },
             serverInfo = new { name = "AiDataGateway", version = typeof(McpEndpoints).Assembly.GetName().Version?.ToString() ?? "1.0.0" },
-            instructions = "Use tools/list to discover built-in and installed custom_* tools. Use list_projects to resolve project codes to database, log source, and monitoring identifiers. Use query_database only for read-only SQL, query_logs for application logs, and query_server_metrics for server status. Submit all writes with submit_change; approval is completed by a human in the gateway UI."
+            instructions = "Use tools/list to discover built-in and installed custom_* tools. Use list_projects to resolve project codes to database, log source, and monitoring identifiers. Use query_database only for read-only SQL, query_logs for application logs, and query_server_metrics for server status. Submit all writes with submit_change; approval is completed by a human in the gateway UI. For external platforms use list_platform_connections, search_platform_apis and describe_platform_api first; call_platform_read only executes operations classified Read, and every write must go through submit_platform_change, which is forwarded to the platform only after a human approves it in the gateway UI."
         };
     }
 
@@ -260,6 +263,75 @@ internal static class McpEndpoints
             },
             annotations = new { readOnlyHint = true, destructiveHint = false }
         },
+        new
+        {
+            name = "list_platform_connections",
+            description = "List enabled external platform connections with their imported API counts (read/write/blocked) and whether write submissions are allowed.",
+            inputSchema = new { type = "object", properties = new { }, additionalProperties = false },
+            annotations = new { readOnlyHint = true, destructiveHint = false }
+        },
+        new
+        {
+            name = "search_platform_apis",
+            description = "Search the imported platform API catalog. Only modeling operations are reachable: kind Read executes directly, kind Write needs approval, kind Blocked is never callable.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    connectionId = new { type = "string", format = "uuid", description = "ID returned by list_platform_connections." },
+                    keyword = new { type = "string", description = "Optional text matched against operationId, path, summary and tag." },
+                    kind = new { type = "string", @enum = new[] { "Read", "Write", "Blocked" }, description = "Optional classification filter." }
+                },
+                required = new[] { "connectionId" },
+                additionalProperties = false
+            },
+            annotations = new { readOnlyHint = true, destructiveHint = false }
+        },
+        new
+        {
+            name = "describe_platform_api",
+            description = "Describe one platform operation: declared parameters plus the expanded request body and response schemas needed to call it.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    connectionId = new { type = "string", format = "uuid", description = "ID returned by list_platform_connections." },
+                    operationId = new { type = "string", minLength = 1, description = "Operation ID returned by search_platform_apis." }
+                },
+                required = new[] { "connectionId", "operationId" },
+                additionalProperties = false
+            },
+            annotations = new { readOnlyHint = true, destructiveHint = false }
+        },
+        new
+        {
+            name = "call_platform_read",
+            description = "Execute a platform operation classified Read. Operations classified Write or Blocked are rejected; pathParams/query must match the declared parameters.",
+            inputSchema = PlatformCallSchema(),
+            annotations = new { readOnlyHint = true, destructiveHint = false }
+        },
+        new
+        {
+            name = "submit_platform_change",
+            description = "Submit a platform write operation as a pending human-approval ticket. Requires the connection's write switch to be enabled by an administrator. This tool never forwards the call itself; approval happens in the gateway UI.",
+            inputSchema = PlatformCallSchema(),
+            annotations = new { readOnlyHint = false, destructiveHint = false }
+        },
+        new
+        {
+            name = "get_platform_change_status",
+            description = "Read the current status, and the platform response once executed, of a previously submitted platform change ticket.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new { changeId = new { type = "string", format = "uuid", description = "Approval ticket ID." } },
+                required = new[] { "changeId" },
+                additionalProperties = false
+            },
+            annotations = new { readOnlyHint = true, destructiveHint = false }
+        },
         .. extensions.List().Where(module => module.Enabled && module.Loaded)
              .SelectMany(module => module.Tools.Where(tool => tool.VisibleInMcp && CustomModuleEndpoints.CanUse(context, tool.Capability)).Select(tool => (object)new
             {
@@ -282,6 +354,21 @@ internal static class McpEndpoints
         additionalProperties = false
     };
 
+    private static object PlatformCallSchema() => new
+    {
+        type = "object",
+        properties = new
+        {
+            connectionId = new { type = "string", format = "uuid", description = "ID returned by list_platform_connections." },
+            operationId = new { type = "string", minLength = 1, description = "Operation ID returned by search_platform_apis." },
+            pathParams = new { type = "object", description = "Values for the {placeholders} in the operation path, keyed by parameter name." },
+            query = new { type = "object", description = "Optional query parameters declared by the operation." },
+            body = new { description = "Optional JSON request body (object or array) when the operation declares one." }
+        },
+        required = new[] { "connectionId", "operationId" },
+        additionalProperties = false
+    };
+
     private static async Task<IResult> CallToolAsync(
         JsonElement? id,
         JsonElement request,
@@ -294,6 +381,7 @@ internal static class McpEndpoints
         LogSourceService logs,
         MonitoringService monitoring,
         GatewayExtensionManager extensions,
+        PlatformAccessService platform,
         CancellationToken cancellationToken)
     {
         var parameters = RequiredObject(request, "params");
@@ -318,6 +406,12 @@ internal static class McpEndpoints
             "query_database" => await QueryAsync(context, queries, arguments, actor, cancellationToken),
             "submit_change" => await SubmitAsync(context, submissions, arguments, actor, cancellationToken),
             "get_change_status" => await GetChangeStatusAsync(context, changes, arguments, cancellationToken),
+            "list_platform_connections" => await ListPlatformConnectionsAsync(context, platform, cancellationToken),
+            "search_platform_apis" => await SearchPlatformApisAsync(context, platform, arguments, cancellationToken),
+            "describe_platform_api" => await DescribePlatformApiAsync(context, platform, arguments, cancellationToken),
+            "call_platform_read" => await CallPlatformReadAsync(context, platform, arguments, actor, cancellationToken),
+            "submit_platform_change" => await SubmitPlatformChangeAsync(context, platform, arguments, actor, cancellationToken),
+            "get_platform_change_status" => await GetPlatformChangeStatusAsync(context, platform, arguments, cancellationToken),
             _ when extensions.FindTool(name) is { } extensionTool && CustomModuleEndpoints.CanUse(context, extensionTool.Capability) =>
                 await extensions.InvokePublicToolAsync(name, arguments, actor, cancellationToken),
             _ => throw new ArgumentException($"Unknown tool '{name}'.")
@@ -466,6 +560,88 @@ internal static class McpEndpoints
         {
             throw new InvalidOperationException($"The access token does not grant '{scope}'.");
         }
+    }
+
+    private static async Task<object> ListPlatformConnectionsAsync(HttpContext context, PlatformAccessService service, CancellationToken cancellationToken)
+    {
+        Demand(context, GatewayScopes.PlatformRead);
+        return new { items = await service.ListConnectionsAsync(cancellationToken) };
+    }
+
+    private static async Task<object> SearchPlatformApisAsync(HttpContext context, PlatformAccessService service, JsonElement arguments, CancellationToken cancellationToken)
+    {
+        Demand(context, GatewayScopes.PlatformRead);
+        var kindText = OptionalString(arguments, "kind");
+        if (kindText is not null && !Enum.TryParse<PlatformApiKind>(kindText, true, out var parsedKind))
+        {
+            throw new ArgumentException("'kind' must be Read, Write or Blocked.");
+        }
+
+        var items = await service.SearchApisAsync(
+            RequiredGuid(arguments, "connectionId"),
+            OptionalString(arguments, "keyword"),
+            kindText is null ? null : Enum.Parse<PlatformApiKind>(kindText, true),
+            cancellationToken);
+        return new { items, count = items.Count };
+    }
+
+    private static async Task<object> DescribePlatformApiAsync(HttpContext context, PlatformAccessService service, JsonElement arguments, CancellationToken cancellationToken)
+    {
+        Demand(context, GatewayScopes.PlatformRead);
+        return await service.DescribeApiAsync(RequiredGuid(arguments, "connectionId"), RequiredString(arguments, "operationId"), cancellationToken);
+    }
+
+    private static async Task<object> CallPlatformReadAsync(
+        HttpContext context,
+        PlatformAccessService service,
+        JsonElement arguments,
+        string actor,
+        CancellationToken cancellationToken)
+    {
+        Demand(context, GatewayScopes.PlatformRead);
+        return await service.CallReadAsync(
+            RequiredGuid(arguments, "connectionId"),
+            RequiredString(arguments, "operationId"),
+            OptionalJson(arguments, "pathParams"),
+            OptionalJson(arguments, "query"),
+            OptionalJson(arguments, "body"),
+            actor,
+            cancellationToken);
+    }
+
+    private static async Task<object> SubmitPlatformChangeAsync(
+        HttpContext context,
+        PlatformAccessService service,
+        JsonElement arguments,
+        string actor,
+        CancellationToken cancellationToken)
+    {
+        Demand(context, GatewayScopes.PlatformChangeSubmit);
+        return await service.SubmitChangeAsync(
+            RequiredGuid(arguments, "connectionId"),
+            RequiredString(arguments, "operationId"),
+            OptionalJson(arguments, "pathParams"),
+            OptionalJson(arguments, "query"),
+            OptionalJson(arguments, "body"),
+            actor,
+            cancellationToken);
+    }
+
+    private static async Task<object> GetPlatformChangeStatusAsync(HttpContext context, PlatformAccessService service, JsonElement arguments, CancellationToken cancellationToken)
+    {
+        Demand(context, GatewayScopes.PlatformChangeSubmit);
+        return await service.GetChangeStatusAsync(RequiredGuid(arguments, "changeId"), cancellationToken);
+    }
+
+    private static JsonElement? OptionalJson(JsonElement parent, string propertyName)
+    {
+        if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(propertyName, out var value) ||
+            value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        return value.Clone();
     }
 
     private static void DemandLogRead(HttpContext context)

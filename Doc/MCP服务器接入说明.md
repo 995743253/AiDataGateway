@@ -61,8 +61,14 @@ http://127.0.0.1:5127/.well-known/oauth-protected-resource
 | `query_database` | `gateway.query.execute` | 执行只读 SQL，强制应用 SQL 策略、表黑名单和最大返回行数 |
 | `submit_change` | `gateway.change.submit` | 仅生成待人工审批工单，不批准、不直接执行 SQL |
 | `get_change_status` | `gateway.change.submit` | 查询指定工单的 Pending、Rejected、Succeeded、Failed 或 Expired 状态 |
+| `list_platform_connections` | `gateway.platform.read` | 返回已启用的平台连接及其读/写/屏蔽接口数、是否允许写操作；不含凭据 |
+| `search_platform_apis` | `gateway.platform.read` | 按关键字与分类（Read/Write/Blocked）检索已导入的平台接口目录 |
+| `describe_platform_api` | `gateway.platform.read` | 返回平台接口的声明参数及展开后的请求/响应结构 |
+| `call_platform_read` | `gateway.platform.read` | 执行分类为 Read 的平台接口；Write 与 Blocked 接口一律拒绝 |
+| `submit_platform_change` | `gateway.platform.change.submit` | 把平台 Write 接口提交为审批单，不批准、不直接发送；连接须由管理员开启写操作 |
+| `get_platform_change_status` | `gateway.platform.change.submit` | 查询平台审批单状态及执行后的平台响应 |
 
-MCP 没有审批工具。`submit_change` 返回 Pending 后，必须由 Administrator 或 Approver 在桌面管理页面审核。
+MCP 没有审批工具。`submit_change` / `submit_platform_change` 返回 Pending 后，必须由 Administrator 或 Approver 在桌面管理页面审核；平台写操作在批准前不会离开网关。平台 Scope 不在默认授权内，需管理员在“OAuth2 客户端”页为客户端显式勾选。
 
 ## 3.1 查询项目日志
 
@@ -225,3 +231,4 @@ Mcp-Method: initialize
 3. AI 只能提交写操作建议，批准和执行权仍由本地用户掌握。
 4. REST 与 MCP 共用同一 SQL/日志服务、数据源权限、表黑名单、行数限制和审计日志。
 5. `Mcp-Method`、`Mcp-Name` 请求头如存在，必须与 JSON-RPC 请求体一致，避免代理层与应用层理解不同。
+6. 平台接口只能来自管理员导入的接口目录，AI 不能指定任意 URL；路径与查询参数必须与接口声明一致。分类默认拒绝，建模域之外（账号、SSO、用户、令牌等）的接口永远不可调用；写接口还要通过连接上的写操作开关和人工审批两道闸。
