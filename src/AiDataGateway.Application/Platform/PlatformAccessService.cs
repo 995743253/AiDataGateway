@@ -111,7 +111,7 @@ public sealed class PlatformAccessService(
                 : $"'{operation.OperationId}' is not available through the gateway.");
         }
 
-        var request = PlatformRequestBuilder.Build(operation, pathParams, query, body);
+        var request = PlatformRequestBuilder.Build(operation, connection, pathParams, query, body);
         var result = await SendAsync(connection, operation, request, cancellationToken);
         await auditWriter.WriteAsync(actor, "platform.read", result.Success ? "success" : "failure", null,
             JsonSerializer.Serialize(new { connectionId, operation.OperationId, operation.Method, path = request.Path, result.HttpStatusCode, result.PlatformCode }),
@@ -144,7 +144,7 @@ public sealed class PlatformAccessService(
                 $"Platform connection '{connection.Key}' does not accept write submissions. An administrator must switch on '允许提交写操作' for it first.");
         }
 
-        var request = PlatformRequestBuilder.Build(operation, pathParams, query, body);
+        var request = PlatformRequestBuilder.Build(operation, connection, pathParams, query, body);
         var systemSettings = await settings.GetAsync(cancellationToken);
         var change = new PlatformChangeRequest(
             connection.Id,
@@ -179,7 +179,11 @@ public sealed class PlatformAccessService(
         PlatformChangeRequest change,
         CancellationToken cancellationToken)
     {
-        var request = new PlatformRequestBuilder.Request(change.Path, change.Query, change.Body);
+        var request = new PlatformRequestBuilder.Request(
+            change.Path,
+            change.Query,
+            change.Body,
+            PlatformRequestBuilder.DeclaredContentType(operation.RequestBodyJson));
         return await SendAsync(connection, operation, request, cancellationToken);
     }
 
@@ -191,7 +195,8 @@ public sealed class PlatformAccessService(
     {
         try
         {
-            return await client.SendAsync(connection, operation.Method, request.RelativeUrl, request.JsonBody, cancellationToken);
+            return await client.SendAsync(
+                connection, operation.Method, request.RelativeUrl, request.JsonBody, request.BodyContentType, operation.RequestBodyJson, cancellationToken);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
@@ -261,7 +266,8 @@ internal static class PlatformViews
         connection.TokenExpiresAtUtc,
         connection.ImportedAtUtc,
         counts,
-        connection.UpdatedAtUtc);
+        connection.UpdatedAtUtc,
+        connection.UploadDirectories);
 
     public static async Task<PlatformConnectionView> ToViewAsync(PlatformConnection connection, IPlatformApiOperationRepository operations, CancellationToken cancellationToken)
     {

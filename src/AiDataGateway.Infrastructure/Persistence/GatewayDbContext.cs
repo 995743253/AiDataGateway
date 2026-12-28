@@ -52,6 +52,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(item => item.SwaggerUrl).HasMaxLength(1_000);
             entity.Property(item => item.ProtectedAccessToken).IsRequired();
             entity.Property(item => item.SchemasJson).IsRequired();
+            entity.Property(item => item.UploadDirectories).HasMaxLength(4_000).IsRequired();
         });
 
         builder.Entity<Domain.Platform.PlatformApiOperation>(entity =>

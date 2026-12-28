@@ -166,11 +166,18 @@ public sealed class GatewayDatabaseInitializer(
                 "SchemasJson" TEXT NOT NULL,
                 "ImportedAtUtc" TEXT NULL,
                 "CreatedAtUtc" TEXT NOT NULL,
-                "UpdatedAtUtc" TEXT NOT NULL
+                "UpdatedAtUtc" TEXT NOT NULL,
+                "UploadDirectories" TEXT NOT NULL DEFAULT ''
             )
             """, cancellationToken);
         await dbContext.Database.ExecuteSqlRawAsync(
             "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_GatewayPlatformConnections_Key\" ON \"GatewayPlatformConnections\" (\"Key\")", cancellationToken);
+        // Databases created before uploads were supported lack the column; fresh ones get it from the DDL above.
+        await EnsureColumnAsync(
+            "GatewayPlatformConnections",
+            "UploadDirectories",
+            "ALTER TABLE \"GatewayPlatformConnections\" ADD COLUMN \"UploadDirectories\" TEXT NOT NULL DEFAULT ''",
+            cancellationToken);
 
         await dbContext.Database.ExecuteSqlRawAsync(
             """

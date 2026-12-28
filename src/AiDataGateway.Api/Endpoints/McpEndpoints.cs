@@ -315,7 +315,7 @@ internal static class McpEndpoints
         new
         {
             name = "submit_platform_change",
-            description = "Submit a platform write operation as a pending human-approval ticket. Requires the connection's write switch to be enabled by an administrator. This tool never forwards the call itself; approval happens in the gateway UI.",
+            description = "Submit a platform write operation as a pending human-approval ticket. Requires the connection's write switch to be enabled by an administrator. This tool never forwards the call itself; approval happens in the gateway UI. File uploads reference local files by path (see the body field).",
             inputSchema = PlatformCallSchema(),
             annotations = new { readOnlyHint = false, destructiveHint = false }
         },
@@ -363,7 +363,13 @@ internal static class McpEndpoints
             operationId = new { type = "string", minLength = 1, description = "Operation ID returned by search_platform_apis." },
             pathParams = new { type = "object", description = "Values for the {placeholders} in the operation path, keyed by parameter name." },
             query = new { type = "object", description = "Optional query parameters declared by the operation." },
-            body = new { description = "Optional JSON request body (object or array) when the operation declares one." }
+            body = new
+            {
+                description = "Optional JSON request body (object or array) when the operation declares one. " +
+                              "For multipart/form-data operations (file uploads) pass each file field as an absolute local path string " +
+                              "or { path, fileName?, contentType? }; the file must sit inside one of the connection's uploadDirectories " +
+                              "(see list_platform_connections) and is read by the gateway only after approval."
+            }
         },
         required = new[] { "connectionId", "operationId" },
         additionalProperties = false

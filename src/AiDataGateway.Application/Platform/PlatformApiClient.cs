@@ -27,6 +27,8 @@ public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFacto
         string method,
         string relativeUrl,
         string? jsonBody,
+        string? bodyContentType,
+        string? requestBodyJson,
         CancellationToken cancellationToken = default)
     {
         method = method.ToUpperInvariant();
@@ -36,12 +38,12 @@ public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFacto
         using var client = httpClientFactory.CreateClient(HttpClientName);
         var token = await tokens.GetAccessTokenAsync(connection, forceRefresh: false, cancellationToken);
         var stopwatch = Stopwatch.StartNew();
-        var response = await SendCoreAsync(client, connection, token, method, relativeUrl, jsonBody, cancellationToken);
+        var response = await SendCoreAsync(client, connection, token, method, relativeUrl, jsonBody, bodyContentType, requestBodyJson, cancellationToken);
         if (response.StatusCode == HttpStatusCode.Unauthorized && connection.AuthMode != PlatformAuthMode.Bearer)
         {
             // The cached token expired server-side: fetch a fresh one and retry once.
             token = await tokens.GetAccessTokenAsync(connection, forceRefresh: true, cancellationToken);
-            response = await SendCoreAsync(client, connection, token, method, relativeUrl, jsonBody, cancellationToken);
+            response = await SendCoreAsync(client, connection, token, method, relativeUrl, jsonBody, bodyContentType, requestBodyJson, cancellationToken);
         }
 
         using (response)
@@ -86,6 +88,8 @@ public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFacto
         string method,
         string relativeUrl,
         string? jsonBody,
+        string? bodyContentType,
+        string? requestBodyJson,
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), connection.BaseUrl + relativeUrl);
@@ -93,7 +97,7 @@ public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFacto
         if (!string.IsNullOrWhiteSpace(token)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (jsonBody is not null)
         {
-            request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+            request.Content = PlatformRequestBuilder.BuildContent(jsonBody, bodyContentType, requestBodyJson);
         }
 
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);

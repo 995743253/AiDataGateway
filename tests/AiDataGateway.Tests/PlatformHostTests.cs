@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AiDataGateway.Api;
@@ -94,7 +95,7 @@ internal sealed class FakePlatform : IAsyncDisposable
             }
 
             var userName = document.RootElement.GetProperty("userName").GetString();
-            var password = document.RootElement.GetProperty("password").GetString();
+            var password = document.RootElement.GetProperty("password").GetString() ?? string.Empty;
             if (!password.StartsWith("==", StringComparison.Ordinal))
             {
                 return Failure("The input is not a valid Base-64 string");
@@ -159,6 +160,17 @@ internal sealed class FakePlatform : IAsyncDisposable
         {
             if (!IsAuthorized(context)) return Unauthorized();
             Writes.Enqueue($"DELETE /meta/Enumeration/{name}");
+            return Results.Json(new { code = 0, serverTime = 0, result = true });
+        });
+        app.MapPost("/meta/v2/onion-apis/upload-api", async (HttpContext context) =>
+        {
+            if (!IsAuthorized(context)) return Unauthorized();
+            var form = await context.Request.ReadFormAsync();
+            var file = form.Files.Single();
+            using var stream = file.OpenReadStream();
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream));
+            var fields = string.Join(",", form.Where(entry => entry.Key != "file").Select(entry => $"{entry.Key}={entry.Value}").Order(StringComparer.Ordinal));
+            Writes.Enqueue($"POST /meta/v2/onion-apis/upload-api file={file.FileName} type={file.ContentType} len={file.Length} sha256={hash} fields=[{fields}]");
             return Results.Json(new { code = 0, serverTime = 0, result = true });
         });
         app.MapGet("/authing/v1/token/{userId}", (long userId, HttpContext context) =>
@@ -228,6 +240,13 @@ internal sealed class FakePlatform : IAsyncDisposable
                 "operationId": "Enumeration-CreateEnumeration", "summary": "新增一个枚举元数据", "tags": ["Enumeration"], "security": [{ "bearer": [] }],
                 "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnumerationModel" } } } },
                 "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BooleanResponse" } } } } }
+              }
+            },
+            "/meta/v2/onion-apis/upload-api": {
+              "post": {
+                "operationId": "OnionApiManager-UploadApiV2", "summary": "上传API元数据文件（V2版本）", "tags": ["OnionApiManager"], "security": [{ "bearer": [] }],
+                "requestBody": { "content": { "multipart/form-data": { "schema": { "type": "object", "required": ["file"], "properties": { "file": { "type": "string", "format": "binary" } } } } } },
+                "responses": { "200": { "description": "上传Api元数据文件成功", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BooleanResponse" } } } } }
               }
             },
             "/authing/v1/token/{userId}": {
@@ -324,9 +343,9 @@ public sealed class PlatformHostTests
             var import = await admin.PostAsync($"/api/admin/platform-connections/{connectionId}/import-api", null);
             var importBody = await import.Content.ReadFromJsonAsync<JsonElement>();
             Assert.True(import.IsSuccessStatusCode, importBody.ToString());
-            Assert.Equal(6, importBody.GetProperty("total").GetInt32());
+            Assert.Equal(7, importBody.GetProperty("total").GetInt32());
             Assert.Equal(3, importBody.GetProperty("read").GetInt32());
-            Assert.Equal(2, importBody.GetProperty("write").GetInt32());
+            Assert.Equal(3, importBody.GetProperty("write").GetInt32());
             Assert.Equal(1, importBody.GetProperty("blocked").GetInt32());
 
             // Discovery and reads.
@@ -516,7 +535,7 @@ public sealed class PlatformHostTests
                 Assert.Equal(0, platform.LoginAttempts);
             }
 
-            Assert.Equal(["zh_CN"], platform.Languages.ToArray());
+            Assert.Equal(new string?[] { "zh_CN" }, platform.Languages.ToArray());
 
             var failed = await admin.PostAsync($"/api/admin/platform-connections/{wrong.GetProperty("id").GetGuid()}/test", null);
             var failedBody = await failed.Content.ReadFromJsonAsync<JsonElement>();
@@ -525,7 +544,7 @@ public sealed class PlatformHostTests
             // The platform decodes the password before it checks the account, so the plain form is never tried:
             // exactly one failed attempt, in the platform's default language.
             Assert.Equal(1, platform.LoginAttempts);
-            Assert.Equal(["zh_CN", "zh_CN"], platform.Languages.ToArray());
+            Assert.Equal(new string?[] { "zh_CN", "zh_CN" }, platform.Languages.ToArray());
 
             // A connection without a secret is rejected up front.
             var missingSecret = await admin.PostAsJsonAsync("/api/admin/platform-connections", new
@@ -549,7 +568,184 @@ public sealed class PlatformHostTests
         }
     }
 
-    private static async Task<JsonElement> UpsertConnectionAsync(HttpClient admin, string baseUrl, Guid? id, bool allowWrite)
+    [Fact]
+    public async Task Platform_uploads_read_local_files_only_from_opened_directories_and_after_approval()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", Guid.NewGuid().ToString("N"));
+        var uploadDirectory = Path.Combine(tempPath, "uploads");
+        var outsideDirectory = Path.Combine(tempPath, "outside");
+        Directory.CreateDirectory(uploadDirectory);
+        Directory.CreateDirectory(outsideDirectory);
+        Directory.CreateDirectory(Path.Combine(tempPath, "storage"));
+        await using var platform = await FakePlatform.StartAsync();
+        GatewayWebHost? host = null;
+
+        try
+        {
+            host = await GatewayWebHost.StartAsync(new GatewayHostOptions
+            {
+                Port = GetAvailablePort(),
+                StoragePath = Path.Combine(tempPath, "storage"),
+                WebRootPath = Path.Combine(tempPath, "wwwroot"),
+                UseEphemeralCertificates = true
+            });
+            using var admin = new HttpClient(new HttpClientHandler { CookieContainer = new CookieContainer() }) { BaseAddress = host.BaseAddress };
+            (await admin.PostAsJsonAsync("/api/setup", new
+            {
+                userName = "admin",
+                email = "admin@example.local",
+                displayName = "Administrator",
+                password = "StrongPassword10",
+                aiClientName = "Default AI Client"
+            })).EnsureSuccessStatusCode();
+            (await admin.PostAsJsonAsync("/api/auth/login", new { userName = "admin", password = "StrongPassword10", rememberMe = false })).EnsureSuccessStatusCode();
+            var platformClient = await CreateOAuthClientAsync(admin, "Platform AI Client", "gateway.platform.read", "gateway.platform.change.submit");
+            using var platformAi = await TokenClientAsync(host.BaseAddress, platformClient, "gateway.platform.read gateway.platform.change.submit");
+
+            // Writes are allowed, but no upload directory is opened yet.
+            var connection = await CreateConnectionAsync(admin, new
+            {
+                key = "modeling", name = "建模平台", baseUrl = platform.BaseUrl, authMode = "Password", account = "tester", appId = "", secret = FakePlatform.Password,
+                allowWriteSubmissions = true, enabled = true
+            });
+            var connectionId = connection.GetProperty("id").GetGuid();
+            Assert.Equal(string.Empty, connection.GetProperty("uploadDirectories").GetString());
+            var import = await admin.PostAsync($"/api/admin/platform-connections/{connectionId}/import-api", null);
+            Assert.Equal(3, (await import.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("write").GetInt32());
+
+            var bytes = Encoding.UTF8.GetBytes("{\"name\":\"OrderApi\",\"routes\":[\"/order/list\"]}");
+            var expectedHash = Convert.ToHexString(SHA256.HashData(bytes));
+            var package = Path.Combine(uploadDirectory, "order-api.json");
+            await File.WriteAllBytesAsync(package, bytes);
+
+            // The gateway never reads a local file unless an administrator opened the directory.
+            var closed = await CallToolAsync(platformAi, "submit_platform_change", new { connectionId, operationId = "OnionApiManager-UploadApiV2", body = new { file = package } });
+            Assert.Contains("no upload directories", ErrorText(closed));
+
+            await UpsertConnectionAsync(admin, platform.BaseUrl, connectionId, allowWrite: true, uploadDirectory);
+            var listed = await CallToolAsync(platformAi, "list_platform_connections", new { });
+            Assert.Equal(uploadDirectory, Assert.Single(listed.GetProperty("structuredContent").GetProperty("items").EnumerateArray()).GetProperty("uploadDirectories").GetString());
+
+            // Files outside the opened directory, or missing ones, are refused before any ticket exists.
+            var outside = Path.Combine(outsideDirectory, "secret.txt");
+            await File.WriteAllTextAsync(outside, "do not ship");
+            var escaped = await CallToolAsync(platformAi, "submit_platform_change", new { connectionId, operationId = "OnionApiManager-UploadApiV2", body = new { file = outside } });
+            Assert.Contains("outside the upload directories", ErrorText(escaped));
+            var missing = await CallToolAsync(platformAi, "submit_platform_change", new { connectionId, operationId = "OnionApiManager-UploadApiV2", body = new { file = Path.Combine(uploadDirectory, "missing.zip") } });
+            Assert.Contains("file not found", ErrorText(missing));
+
+            // The ticket carries a snapshot (path, size, SHA-256), never the bytes, and nothing reaches the platform yet.
+            var submitted = await CallToolAsync(platformAi, "submit_platform_change", new
+            {
+                connectionId, operationId = "OnionApiManager-UploadApiV2", body = new { file = package, key1 = "value1" }
+            });
+            var ticketId = submitted.GetProperty("structuredContent").GetProperty("id").GetGuid();
+            var status = await CallToolAsync(platformAi, "get_platform_change_status", new { changeId = ticketId });
+            var snapshot = status.GetProperty("structuredContent").GetProperty("body").GetString()!;
+            Assert.DoesNotContain("OrderApi", snapshot);
+            Assert.Contains("\"sha256\":\"" + expectedHash + "\"", snapshot);
+            Assert.Contains("\"key1\":\"value1\"", snapshot);
+            Assert.Empty(platform.Writes);
+
+            // Approval sends the exact bytes as multipart/form-data.
+            var approve = await admin.PostAsJsonAsync($"/api/approvals/platform/{ticketId}/review", new { approved = true, comment = "同意上传" });
+            Assert.Equal("Succeeded", (await approve.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+            var uploaded = Assert.Single(platform.Writes);
+            Assert.StartsWith(
+                $"POST /meta/v2/onion-apis/upload-api file=order-api.json type=application/json len={bytes.Length} sha256={expectedHash} fields=[key1=value1]",
+                uploaded);
+
+            // A file that changes while its ticket waits for approval is not sent.
+            var second = await CallToolAsync(platformAi, "submit_platform_change", new
+            {
+                connectionId,
+                operationId = "OnionApiManager-UploadApiV2",
+                body = new { file = new { path = package, fileName = "renamed.zip", contentType = "application/x-zip-compressed" } }
+            });
+            var secondId = second.GetProperty("structuredContent").GetProperty("id").GetGuid();
+            await File.WriteAllBytesAsync(package, Encoding.UTF8.GetBytes("{\"name\":\"Tampered\"}"));
+            var lateApproval = await admin.PostAsJsonAsync($"/api/approvals/platform/{secondId}/review", new { approved = true });
+            var failed = await lateApproval.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Failed", failed.GetProperty("status").GetString());
+            Assert.Contains("changed after the ticket was submitted", failed.GetProperty("executionError").GetString());
+            Assert.Single(platform.Writes);
+        }
+        finally
+        {
+            if (host is not null)
+            {
+                await host.DisposeAsync();
+            }
+
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempPath))
+            {
+                Directory.Delete(tempPath, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Platform_connections_from_earlier_versions_gain_the_upload_directory_column_on_startup()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempPath);
+        var databasePath = Path.Combine(tempPath, "gateway.db");
+        GatewayHostOptions NewOptions() => new()
+        {
+            Port = GetAvailablePort(),
+            StoragePath = tempPath,
+            WebRootPath = Path.Combine(tempPath, "wwwroot"),
+            UseEphemeralCertificates = true
+        };
+        GatewayWebHost? host = null;
+
+        try
+        {
+            host = await GatewayWebHost.StartAsync(NewOptions());
+            await host.DisposeAsync();
+            host = null;
+
+            // A database written by v1.0.8/v1.0.9 has no upload directory column.
+            await using (var connection = new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite"))
+            {
+                await connection.OpenAsync();
+                await new SqliteCommand("ALTER TABLE \"GatewayPlatformConnections\" DROP COLUMN \"UploadDirectories\"", connection).ExecuteNonQueryAsync();
+            }
+
+            SqliteConnection.ClearAllPools();
+            host = await GatewayWebHost.StartAsync(NewOptions());
+            using var client = new HttpClient { BaseAddress = host.BaseAddress };
+            var health = await client.GetFromJsonAsync<JsonElement>("/api/health");
+            Assert.Equal("ok", health.GetProperty("status").GetString());
+
+            await using var verify = new SqliteConnection($"Data Source={databasePath};Mode=ReadOnly");
+            await verify.OpenAsync();
+            await using var command = verify.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('GatewayPlatformConnections') WHERE \"name\" = 'UploadDirectories'";
+            Assert.Equal(1L, await command.ExecuteScalarAsync());
+        }
+        finally
+        {
+            if (host is not null)
+            {
+                await host.DisposeAsync();
+            }
+
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempPath))
+            {
+                Directory.Delete(tempPath, recursive: true);
+            }
+        }
+    }
+
+    private static async Task<JsonElement> UpsertConnectionAsync(
+        HttpClient admin,
+        string baseUrl,
+        Guid? id,
+        bool allowWrite,
+        string? uploadDirectories = null)
     {
         var payload = new
         {
@@ -562,6 +758,7 @@ public sealed class PlatformHostTests
             secret = id is null ? FakePlatform.Password : "",
             language = "zh-CN",
             swaggerUrl = (string?)null,
+            uploadDirectories,
             allowWriteSubmissions = allowWrite,
             enabled = true
         };

@@ -108,7 +108,7 @@ public sealed class PlatformConnectionService(
         try
         {
             _ = await tokens.GetAccessTokenAsync(entity, forceRefresh: true, cancellationToken);
-            var probe = await client.SendAsync(entity, "GET", ProbePath, null, cancellationToken);
+            var probe = await client.SendAsync(entity, "GET", ProbePath, null, null, null, cancellationToken);
             result = probe.Success
                 ? new PlatformConnectionTestResult(true, "连接成功：凭据有效，只读接口可访问。", probe.HttpStatusCode, probe.DurationMs)
                 : new PlatformConnectionTestResult(false,
@@ -224,11 +224,29 @@ public sealed class PlatformConnectionService(
             case PlatformAuthMode.SsoApp when string.IsNullOrWhiteSpace(request.Account) || string.IsNullOrWhiteSpace(request.AppId):
                 throw new ArgumentException("User number and application id are required for SSO application authentication.", nameof(request));
         }
+
+        // Upload directories are an allowlist: without them the gateway never reads local files for an AI client.
+        string[] uploadDirectories;
+        try
+        {
+            uploadDirectories = PlatformConnection.NormalizeUploadDirectories(request.UploadDirectories)
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+        catch (ArgumentException)
+        {
+            throw new ArgumentException("Upload directories must be absolute local paths, one per line.", nameof(request));
+        }
+
+        if (uploadDirectories.Length > 20 || uploadDirectories.Any(directory => directory.Length > 500))
+        {
+            throw new ArgumentException("At most 20 upload directories of 500 characters each are allowed.", nameof(request));
+        }
     }
 
     private void Apply(PlatformConnection entity, PlatformConnectionUpsertRequest request, PlatformAuthMode authMode)
     {
         entity.Update(request.Key, request.Name, request.BaseUrl, authMode, request.Language, request.SwaggerUrl, request.Enabled, request.AllowWriteSubmissions);
+        entity.SetUploadDirectories(request.UploadDirectories);
         entity.SetCredentials(
             request.Account ?? string.Empty,
             request.AppId ?? string.Empty,

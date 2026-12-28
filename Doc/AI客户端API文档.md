@@ -440,13 +440,14 @@ Authorization: Bearer <ACCESS_TOKEN>
       "authMode": "Password",
       "allowWriteSubmissions": false,
       "enabled": true,
-      "apiCounts": { "total": 716, "read": 55, "write": 100, "blocked": 561 }
+      "uploadDirectories": "",
+      "apiCounts": { "total": 716, "read": 55, "write": 101, "blocked": 560 }
     }
   ]
 }
 ```
 
-响应永远不包含凭据和令牌。`apiCounts.total` 为 0 表示管理员尚未导入接口目录。
+响应永远不包含凭据和令牌。`apiCounts.total` 为 0 表示管理员尚未导入接口目录。`uploadDirectories` 是该连接允许 AI 引用本地文件的目录（换行分隔），为空表示不允许文件上传。
 
 ```http
 GET /api/platform/apis?connectionId={id}&kind=Read&keyword=Enumeration
@@ -518,6 +519,24 @@ Location: /api/platform/changes/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
 ```
 
 连接未开启“允许提交写操作”时返回 `400`。审批通过前请求不会离开网关；管理员在“平台 API 审批”页批准后网关才转发，执行结果通过 `GET /api/platform/changes/{id}` 读取（`status`、`responseStatusCode`、`responseBody`、`executionError`）。与 SQL 工单一样：收到 `202` 即停止执行链，不得轮询，不得声称操作已执行。
+
+**上传文件（`multipart/form-data` 接口）：**
+
+`describe_platform_api` 返回的 `requestBody.contentType` 为 `multipart/form-data` 的接口（如 `OnionApiManager-UploadApiV2`，分类为 Write）同样走 `POST /api/platform/changes`，只是 `body` 里的文件字段填**网关所在机器上的本地文件绝对路径**：
+
+```json
+{
+  "connectionId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  "operationId": "OnionApiManager-UploadApiV2",
+  "body": { "file": "D:\\exports\\order-api.json" }
+}
+```
+
+文件字段也可写成对象 `{ "path": "D:\\exports\\order-api.json", "fileName": "order-api.zip", "contentType": "application/x-zip-compressed" }` 以指定上传时的文件名和类型；其余字段按原文作为表单字段一并发送。规则：
+
+- 文件必须位于该连接 `uploadDirectories` 之一的目录内（管理员在“平台 API”页配置）。目录未开放、路径在目录之外、文件不存在、单次合计超过 20 MB，都会在提交时被拒绝（`400`）。
+- 审批单只记录文件的绝对路径、大小和 SHA-256，不保存文件内容；审批人批准后网关才读取文件并以 multipart 发送。
+- 执行时若文件已无法读取、或内容与提交时不一致（SHA-256 不同），工单标记 `Failed`，不会发送。
 
 ## 9. SQL 安全策略
 
@@ -704,6 +723,7 @@ AI 不得使用注释、编码、存储过程、数据库特有语法或其他�
 3. kind=Read 的接口才能用 call_platform_read 直接调用；kind=Write 的接口只能用 submit_platform_change 提交审批，收到 Pending/202 后必须停止。
 4. kind=Blocked 的接口不可用，不得寻找替代路径；报"does not accept write submissions"说明管理员未开启写操作，不得换连接或接口绕过。
 5. 结果 success=false 或 truncated=true 时必须告诉用户；不得索取平台账号密码，凭据只由管理员在网关页面填写。
+6. 文件上传类接口（requestBody.contentType 为 multipart/form-data）的 body 里，文件字段填本地绝对路径，文件必须位于连接的 uploadDirectories 之内；报 outside the upload directories 或 no upload directories 时，请用户把文件放进已开放目录或请管理员开放目录，不得改用其他路径或接口绕过。
 ```
 
 ## 13. 最小调用顺序
@@ -753,7 +773,7 @@ POST /api/platform/read            POST /api/platform/changes
 | `DELETE` | `/api/admin/users/{id}` | 永久删除无历史记录的非当前、非最后管理员账号 |
 | `DELETE` | `/api/admin/oauth-clients/{clientId}` | 吊销客户端并删除关联授权和 Token |
 | `PUT` | `/api/admin/oauth-clients/{clientId}` | 修改客户端显示名称和 Scope；撤销旧 Token，不改变 Secret |
-| `GET/POST/PUT/DELETE` | `/api/admin/platform-connections` | 管理平台连接（地址、认证方式、凭据、登录语言 `language`——平台语系代码，默认 `zh_CN`，也接受 `zh-CN` 写法、写操作开关）；`POST /{id}/test` 测试连接，`POST /{id}/import-api` 导入并分类接口目录 |
+| `GET/POST/PUT/DELETE` | `/api/admin/platform-connections` | 管理平台连接（地址、认证方式、凭据、登录语言 `language`——平台语系代码，默认 `zh_CN`，也接受 `zh-CN` 写法、写操作开关、上传目录 `uploadDirectories`——允许 AI 引用本地文件的目录白名单，每行一个绝对路径，留空则不允许上传）；`POST /{id}/test` 测试连接，`POST /{id}/import-api` 导入并分类接口目录 |
 | `GET` | `/api/approvals/platform?status=Pending&keyword=&connectionId=GUID` | 分页查询平台写操作审批单 |
 | `POST` | `/api/approvals/platform/{id}/review` | 人工批准（转发到平台）或拒绝 |
 | `GET` | `/api/events` | 建立 SSE 长连接，接收表变更通知 |

@@ -1,4 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using AiDataGateway.Application.Platform;
 using AiDataGateway.Domain.Platform;
@@ -34,6 +36,10 @@ public sealed class PlatformApiTests
     [InlineData("GET", "/meta/User", "User-GetAllUser", PlatformApiKind.Blocked)]
     [InlineData("POST", "/sso/v1/token/ai", "SsoLogin-ExchangeCodeForAiTokens", PlatformApiKind.Blocked)]
     [InlineData("POST", "/meta/advance-ops/v1/clear-caching", "MetaAdvanceOps-ClearCaching", PlatformApiKind.Blocked)]
+    // Reviewed uploads: the API metadata file upload is open for approval; batch and plugin (DLL) uploads stay blocked.
+    [InlineData("POST", "/meta/v2/onion-apis/upload-api", "OnionApiManager-UploadApiV2", PlatformApiKind.Write)]
+    [InlineData("POST", "/meta/v2/onion-apis/upload-api/batch", "OnionApiManager-UploadApiBatchV2", PlatformApiKind.Blocked)]
+    [InlineData("POST", "/meta/v2/onion-apis/upload-layered-api", "OnionApiManager-UploadLayeredApi", PlatformApiKind.Blocked)]
     public void Classifier_only_opens_the_modeling_domain(string method, string path, string operationId, PlatformApiKind expected)
     {
         Assert.Equal(expected, PlatformApiOperationClassifier.Classify(method, path, operationId));
@@ -66,8 +72,8 @@ public sealed class PlatformApiTests
         Assert.Equal(716, result.Operations.Count);
         var byKind = result.Operations.GroupBy(item => item.Kind).ToDictionary(group => group.Key, group => group.Count());
         Assert.Equal(55, byKind[PlatformApiKind.Read]);
-        Assert.Equal(100, byKind[PlatformApiKind.Write]);
-        Assert.Equal(561, byKind[PlatformApiKind.Blocked]);
+        Assert.Equal(101, byKind[PlatformApiKind.Write]);
+        Assert.Equal(560, byKind[PlatformApiKind.Blocked]);
 
         // Nothing reachable may live outside the modeling domain, and nothing in the domain may be blocked.
         foreach (var operation in result.Operations.Where(item => item.Kind != PlatformApiKind.Blocked))
@@ -205,6 +211,158 @@ public sealed class PlatformApiTests
     public void Connection_language_follows_the_platform_locale_format(string? language, string expected)
     {
         Assert.Equal(expected, PlatformConnection.NormalizeLanguage(language));
+    }
+
+    [Fact]
+    public void Connection_upload_directories_form_an_allowlist()
+    {
+        var connection = new PlatformConnection("modeling", "建模平台", "http://platform.example", PlatformAuthMode.Password);
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", "upload-root"));
+        Assert.False(connection.AllowsUploadFrom(Path.Combine(root, "a.zip")), "nothing is readable until a directory is opened");
+
+        // Mixed separators, a trailing slash, a duplicate in another case and blank lines all collapse to one entry.
+        connection.SetUploadDirectories($" {root.Replace('\\', '/')}\\ \r\n\n{root.ToUpperInvariant()} \n");
+        var directory = Assert.Single(connection.UploadDirectoryList);
+        Assert.Equal(root, directory);
+        Assert.True(connection.AllowsUploadFrom(Path.Combine(root, "sub", "a.zip")));
+        Assert.False(connection.AllowsUploadFrom(root + "-other" + Path.DirectorySeparatorChar + "a.zip"), "a sibling with the same prefix is outside");
+        Assert.False(connection.AllowsUploadFrom(Path.GetFullPath(Path.Combine(root, "..", "elsewhere", "a.zip"))), "traversal resolves outside");
+        Assert.Throws<ArgumentException>(() => connection.SetUploadDirectories("relative\\dir"));
+    }
+
+    [Fact]
+    public async Task Upload_body_snapshots_files_from_opened_directories_and_sends_them_as_multipart()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes("{\"name\":\"OrderApi\",\"routes\":[\"/order/list\"]}");
+            var path = Path.Combine(directory, "order-api.json");
+            await File.WriteAllBytesAsync(path, bytes);
+            var connection = new PlatformConnection("modeling", "建模平台", "http://platform.example", PlatformAuthMode.Password);
+            connection.SetUploadDirectories(directory);
+
+            var request = PlatformRequestBuilder.Build(UploadOperation(), connection, null, null,
+                JsonSerializer.SerializeToElement(new { file = path, key1 = "value1" }));
+
+            // The ticket records what will be sent, not the content itself.
+            Assert.Equal(PlatformRequestBuilder.MultipartContentType, request.BodyContentType);
+            using var snapshot = JsonDocument.Parse(request.JsonBody!);
+            var file = snapshot.RootElement.GetProperty("file");
+            Assert.Equal(path, file.GetProperty("path").GetString());
+            Assert.Equal("order-api.json", file.GetProperty("fileName").GetString());
+            Assert.Equal("application/json", file.GetProperty("contentType").GetString());
+            Assert.Equal(bytes.Length, file.GetProperty("size").GetInt64());
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), file.GetProperty("sha256").GetString());
+            Assert.Equal("value1", snapshot.RootElement.GetProperty("key1").GetString());
+
+            // Sending rebuilds the form with the exact bytes; plain JSON bodies are untouched.
+            using var content = PlatformRequestBuilder.BuildContent(request.JsonBody, request.BodyContentType, UploadOperation().RequestBodyJson);
+            var parts = await ReadMultipartAsync(content!);
+            Assert.Equal(bytes, parts["file"].Bytes);
+            Assert.Equal("order-api.json", parts["file"].FileName);
+            Assert.Equal("value1", Encoding.UTF8.GetString(parts["key1"].Bytes));
+            using var json = PlatformRequestBuilder.BuildContent("""{"name":"Priority"}""", null, "{}");
+            Assert.Equal("application/json", json!.Headers.ContentType!.MediaType);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Upload_body_refuses_files_the_administrator_has_not_opened()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var opened = Directory.CreateDirectory(Path.Combine(directory, "opened")).FullName;
+            var package = Path.Combine(opened, "order-api.json");
+            await File.WriteAllBytesAsync(package, Encoding.UTF8.GetBytes("{\"name\":\"A\"}"));
+            var closed = new PlatformConnection("modeling", "建模平台", "http://platform.example", PlatformAuthMode.Password);
+            var openedConnection = new PlatformConnection("modeling", "建模平台", "http://platform.example", PlatformAuthMode.Password);
+            openedConnection.SetUploadDirectories(opened);
+
+            JsonElement Body(string value) => JsonSerializer.SerializeToElement(new { file = value });
+
+            var nowhere = Assert.Throws<ArgumentException>(() => PlatformRequestBuilder.Build(UploadOperation(), closed, null, null, Body(package)));
+            Assert.Contains("no upload directories", nowhere.Message);
+
+            var outside = Path.GetFullPath(Path.Combine(opened, "..", "secret.txt"));
+            await File.WriteAllTextAsync(outside, "do not ship");
+            var escaped = Assert.Throws<ArgumentException>(() => PlatformRequestBuilder.Build(UploadOperation(), openedConnection, null, null, Body(outside)));
+            Assert.Contains("outside the upload directories", escaped.Message);
+
+            var missing = Assert.Throws<ArgumentException>(() => PlatformRequestBuilder.Build(UploadOperation(), openedConnection, null, null, Body(Path.Combine(opened, "missing.zip"))));
+            Assert.Contains("file not found", missing.Message);
+
+            var relative = Assert.Throws<ArgumentException>(() => PlatformRequestBuilder.Build(UploadOperation(), openedConnection, null, null, Body("order-api.json")));
+            Assert.Contains("not an absolute local path", relative.Message);
+
+            var tooLarge = Assert.Throws<ArgumentException>(() => PlatformRequestBuilder.Build(UploadOperation(), openedConnection, null, null, Body(package), maxUploadBytes: 8));
+            Assert.Contains("exceed the upload limit", tooLarge.Message);
+
+            Assert.Throws<ArgumentException>(() => PlatformRequestBuilder.Build(UploadOperation(), openedConnection, null, null, null));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Upload_content_is_refused_when_the_file_changed_after_submission()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var path = Path.Combine(directory, "order-api.json");
+            await File.WriteAllBytesAsync(path, Encoding.UTF8.GetBytes("{\"name\":\"Original\"}"));
+            var connection = new PlatformConnection("modeling", "建模平台", "http://platform.example", PlatformAuthMode.Password);
+            connection.SetUploadDirectories(directory);
+            var request = PlatformRequestBuilder.Build(UploadOperation(), connection, null, null,
+                JsonSerializer.SerializeToElement(new { file = new { path, fileName = "renamed.zip", contentType = "application/x-zip-compressed" } }));
+
+            await File.WriteAllBytesAsync(path, Encoding.UTF8.GetBytes("{\"name\":\"Tampered\"}"));
+            var changed = Assert.Throws<InvalidOperationException>(
+                () => PlatformRequestBuilder.BuildContent(request.JsonBody, request.BodyContentType, UploadOperation().RequestBodyJson));
+            Assert.Contains("changed after the ticket was submitted", changed.Message);
+
+            File.Delete(path);
+            var gone = Assert.Throws<InvalidOperationException>(
+                () => PlatformRequestBuilder.BuildContent(request.JsonBody, request.BodyContentType, UploadOperation().RequestBodyJson));
+            Assert.Contains("can no longer be read", gone.Message);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static PlatformApiOperation UploadOperation() => new(
+        Guid.NewGuid(),
+        "POST",
+        "/meta/v2/onion-apis/upload-api",
+        "OnionApiManager-UploadApiV2",
+        "上传API元数据文件",
+        "OnionApiManager",
+        PlatformApiKind.Write,
+        true,
+        "[]",
+        """{"contentType":"multipart/form-data","required":false,"schema":{"type":"object","required":["file"],"properties":{"file":{"type":"string","format":"binary"}}}}""",
+        "{}");
+
+    private static async Task<Dictionary<string, (string? FileName, byte[] Bytes)>> ReadMultipartAsync(HttpContent content)
+    {
+        var parts = new Dictionary<string, (string?, byte[])>();
+        foreach (var part in (MultipartFormDataContent)content)
+        {
+            var disposition = part.Headers.ContentDisposition!;
+            parts[disposition.Name!.Trim('"')] = (disposition.FileName?.Trim('"'), await part.ReadAsByteArrayAsync());
+        }
+
+        return parts;
     }
 
     private static bool TryLoadRealCatalog([NotNullWhen(true)] out string? catalog)

@@ -54,6 +54,51 @@ public sealed class PlatformConnection
     public DateTimeOffset CreatedAtUtc { get; private set; }
     public DateTimeOffset UpdatedAtUtc { get; private set; }
 
+    /// <summary>Directories an upload ticket may read files from, one absolute path per line; empty disables uploads.</summary>
+    public string UploadDirectories { get; private set; } = string.Empty;
+
+    /// <summary>Normalized upload directories, each without a trailing separator.</summary>
+    public IReadOnlyList<string> UploadDirectoryList =>
+        UploadDirectories.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    public void SetUploadDirectories(string? text)
+    {
+        UploadDirectories = NormalizeUploadDirectories(text);
+        UpdatedAtUtc = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>True when the absolute <paramref name="filePath"/> sits inside one of the upload directories.</summary>
+    public bool AllowsUploadFrom(string filePath)
+    {
+        var directories = UploadDirectoryList;
+        if (directories.Count == 0) return false;
+
+        var fullPath = Path.GetFullPath(filePath);
+        return directories.Any(directory => fullPath.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Trims, makes absolute and de-duplicates the configured lines; rejects relative paths.</summary>
+    public static string NormalizeUploadDirectories(string? text)
+    {
+        var lines = (text ?? string.Empty).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var normalized = new List<string>();
+        foreach (var line in lines)
+        {
+            if (!Path.IsPathRooted(line))
+            {
+                throw new ArgumentException($"Upload directory '{line}' must be an absolute path.", nameof(text));
+            }
+
+            var fullPath = Path.GetFullPath(line).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!normalized.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+            {
+                normalized.Add(fullPath);
+            }
+        }
+
+        return string.Join('\n', normalized);
+    }
+
     public void Update(
         string key,
         string name,

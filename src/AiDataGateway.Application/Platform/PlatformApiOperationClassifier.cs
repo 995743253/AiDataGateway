@@ -31,6 +31,12 @@ public static partial class PlatformApiOperationClassifier
     private static readonly HashSet<string> ReadExceptions =
         ["Table-InitNewData", "Table-GenerateERData", "Table-CheckTable", "View-GenerateViewParameters"];
 
+    /// <summary>
+    /// Reviewed exceptions on the write side: upload endpoints outside the modeling metadata tree that administrators
+    /// may open for AI use. Only API metadata files are listed; plugin (DLL) uploads stay blocked.
+    /// </summary>
+    private static readonly HashSet<string> WriteExceptions = ["OnionApiManager-UploadApiV2"];
+
     [GeneratedRegex(@"^/meta/(table|view|page|enumeration|domainmodel|glossary|action|coderule|modeling)(/|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ModelingMetadataPath();
 
@@ -51,6 +57,7 @@ public static partial class PlatformApiOperationClassifier
 
     public static PlatformApiKind Classify(string method, string path, string operationId)
     {
+        if (WriteExceptions.Contains(operationId)) return PlatformApiKind.Write;
         if (!IsModelingPath(path)) return PlatformApiKind.Blocked;
         if (ReadExceptions.Contains(operationId)) return PlatformApiKind.Read;
 

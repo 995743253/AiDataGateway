@@ -14,7 +14,8 @@ public sealed record PlatformConnectionUpsertRequest(
     string Language = PlatformConnection.DefaultLanguage,
     string? SwaggerUrl = null,
     bool AllowWriteSubmissions = false,
-    bool Enabled = true);
+    bool Enabled = true,
+    string? UploadDirectories = null);
 
 public sealed record PlatformConnectionCounts(int Total, int Read, int Write, int Blocked);
 
@@ -36,7 +37,8 @@ public sealed record PlatformConnectionView(
     DateTimeOffset? TokenExpiresAtUtc,
     DateTimeOffset? ImportedAtUtc,
     PlatformConnectionCounts? ApiCounts,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc,
+    string UploadDirectories);
 
 public sealed record PlatformApiSummary(
     string OperationId,

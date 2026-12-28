@@ -65,7 +65,7 @@ http://127.0.0.1:5127/.well-known/oauth-protected-resource
 | `search_platform_apis` | `gateway.platform.read` | 按关键字与分类（Read/Write/Blocked）检索已导入的平台接口目录 |
 | `describe_platform_api` | `gateway.platform.read` | 返回平台接口的声明参数及展开后的请求/响应结构 |
 | `call_platform_read` | `gateway.platform.read` | 执行分类为 Read 的平台接口；Write 与 Blocked 接口一律拒绝 |
-| `submit_platform_change` | `gateway.platform.change.submit` | 把平台 Write 接口提交为审批单，不批准、不直接发送；连接须由管理员开启写操作 |
+| `submit_platform_change` | `gateway.platform.change.submit` | 把平台 Write 接口提交为审批单，不批准、不直接发送；连接须由管理员开启写操作。文件上传类接口的文件字段填本地绝对路径，文件须位于连接开放的“上传目录”内，批准后网关才读取并发送 |
 | `get_platform_change_status` | `gateway.platform.change.submit` | 查询平台审批单状态及执行后的平台响应 |
 
 MCP 没有审批工具。`submit_change` / `submit_platform_change` 返回 Pending 后，必须由 Administrator 或 Approver 在桌面管理页面审核；平台写操作在批准前不会离开网关。平台 Scope 不在默认授权内，需管理员在“OAuth2 客户端”页为客户端显式勾选。
