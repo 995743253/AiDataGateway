@@ -94,12 +94,19 @@ public sealed class PlatformAccessService(
             JsonSerializer.SerializeToElement(expandedResponses));
     }
 
-    public async Task<PlatformCallResult> CallReadAsync(
+    /// <summary>
+    /// Calls a read operation and shapes the answer for the client: the full envelope when it fits, otherwise the
+    /// selected slice, otherwise an outline telling the client what to select next.
+    /// </summary>
+    public async Task<PlatformReadView> CallReadAsync(
         Guid connectionId,
         string operationId,
         JsonElement? pathParams,
         JsonElement? query,
         JsonElement? body,
+        string? select,
+        int? from,
+        int? count,
         string actor,
         CancellationToken cancellationToken = default)
     {
@@ -113,10 +120,24 @@ public sealed class PlatformAccessService(
 
         var request = PlatformRequestBuilder.Build(operation, connection, pathParams, query, body);
         var result = await SendAsync(connection, operation, request, cancellationToken);
+        var view = PlatformResponseProjector.Project(result, select, from, count);
         await auditWriter.WriteAsync(actor, "platform.read", result.Success ? "success" : "failure", null,
-            JsonSerializer.Serialize(new { connectionId, operation.OperationId, operation.Method, path = request.Path, result.HttpStatusCode, result.PlatformCode }),
+            JsonSerializer.Serialize(new
+            {
+                connectionId,
+                operation.OperationId,
+                operation.Method,
+                path = request.Path,
+                select,
+                from,
+                count,
+                result.HttpStatusCode,
+                result.PlatformCode,
+                result.Characters,
+                view.Oversized
+            }),
             cancellationToken);
-        return result;
+        return view;
     }
 
     public async Task<PlatformChangeSubmissionResult> SubmitChangeAsync(

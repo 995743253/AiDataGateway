@@ -381,6 +381,100 @@ public sealed class PlatformApiTests
         Assert.Equal("/meta/View/{name}", view.Path);
     }
 
+    [Fact]
+    public async Task Response_reader_stops_at_the_limit_without_reading_the_rest()
+    {
+        Assert.Equal(("abcdef", false), await PlatformResponseReader.ReadAsync(new StringContent("abcdef"), 10, CancellationToken.None));
+        Assert.Equal(("abcd", true), await PlatformResponseReader.ReadAsync(new StringContent("abcdef"), 4, CancellationToken.None));
+        // Characters, not bytes: one CJK character is three bytes on the wire.
+        Assert.Equal(("中", true), await PlatformResponseReader.ReadAsync(new StringContent("中文"), 1, CancellationToken.None));
+        Assert.Equal(("", false), await PlatformResponseReader.ReadAsync(new StringContent(""), 4, CancellationToken.None));
+    }
+
+    [Fact]
+    public void Projection_returns_small_answers_whole_and_applies_select_and_paging()
+    {
+        var body = JsonSerializer.SerializeToElement(new
+        {
+            code = 0,
+            result = new { name = "OrderPage", items = new[] { new { id = 1, name = "a" }, new { id = 2, name = "b" }, new { id = 3, name = "c" } } }
+        });
+        var result = new PlatformCallResult(200, true, 0, null, body, null, false, body.GetRawText().Length, 1);
+
+        var whole = PlatformResponseProjector.Project(result, null, null, null);
+        Assert.False(whole.Oversized);
+        Assert.Equal(body.GetRawText(), whole.Body!.Value.GetRawText());
+        Assert.Equal(body.GetRawText().Length, whole.Characters);
+
+        Assert.Equal("""["a","b","c"]""", PlatformResponseProjector.Project(result, "result.items[*].name", null, null).Body!.Value.GetRawText());
+        Assert.Equal("\"b\"", PlatformResponseProjector.Project(result, "$.result.items[1].name", null, null).Body!.Value.GetRawText());
+        Assert.Equal("""[{"id":2,"name":"b"},{"id":3,"name":"c"}]""", PlatformResponseProjector.Project(result, "result.items", 1, 2).Body!.Value.GetRawText());
+        Assert.Equal("[]", PlatformResponseProjector.Project(result, "result.items", 9, 2).Body!.Value.GetRawText());
+        Assert.Throws<ArgumentException>(() => PlatformResponseProjector.Select(body, "result.items[*].missing"));
+
+        var missing = Assert.Throws<ArgumentException>(() => PlatformResponseProjector.Select(body, "result.itemz"));
+        Assert.Contains("no 'itemz'", missing.Message);
+        Assert.Contains("name, items", missing.Message);
+        Assert.Contains("out of range", Assert.Throws<ArgumentException>(() => PlatformResponseProjector.Select(body, "result.items[7]")).Message);
+        Assert.Contains("needs an array", Assert.Throws<ArgumentException>(() => PlatformResponseProjector.Select(body, "result.name[*]")).Message);
+        Assert.Contains("between 1 and 500", Assert.Throws<ArgumentException>(() => PlatformResponseProjector.Page(body.GetProperty("result").GetProperty("items"), 0, 501)).Message);
+        Assert.Contains("need an array", Assert.Throws<ArgumentException>(() => PlatformResponseProjector.Page(body, 0, 10)).Message);
+    }
+
+    [Fact]
+    public void Projection_describes_oversized_answers_and_hands_out_the_selected_slice()
+    {
+        var items = Enumerable.Range(0, 3_000).Select(index => new { id = index, type = "button", text = new string('x', 90) }).ToArray();
+        var body = JsonSerializer.SerializeToElement(new { code = 0, result = new { name = "OrderPage", items } });
+        var result = new PlatformCallResult(200, true, 0, null, body, null, false, body.GetRawText().Length, 1);
+        Assert.True(body.GetRawText().Length > PlatformResponseProjector.MaxClientCharacters);
+
+        var oversized = PlatformResponseProjector.Project(result, null, null, null);
+        Assert.True(oversized.Oversized);
+        Assert.False(oversized.Truncated);
+        Assert.Null(oversized.Body);
+        Assert.Equal(body.GetRawText().Length, oversized.Characters);
+        var outline = oversized.Outline!.Value;
+        var members = outline.GetProperty("members").EnumerateArray().ToDictionary(member => member.GetProperty("name").GetString()!, member => member);
+        Assert.Equal("object", members["result"].GetProperty("kind").GetString());
+        var resultShape = members["result"].GetProperty("shape");
+        var resultMembers = resultShape.GetProperty("members").EnumerateArray().ToDictionary(member => member.GetProperty("name").GetString()!, member => member);
+        Assert.Equal(3_000, resultMembers["items"].GetProperty("count").GetInt32());
+        Assert.True(resultMembers["items"].GetProperty("characters").GetInt64() > 200_000);
+        Assert.True(oversized.Outline.Value.GetRawText().Length <= PlatformResponseProjector.MaxOutlineCharacters * 2);
+
+        var names = PlatformResponseProjector.Project(result, "result.items[*].id", null, null);
+        Assert.False(names.Oversized);
+        Assert.Equal(3_000, names.Body!.Value.GetArrayLength());
+        Assert.Equal(names.Body.Value.GetRawText().Length, names.ReturnedCharacters);
+
+        var page = PlatformResponseProjector.Project(result, "result.items", 10, 2);
+        Assert.False(page.Oversized);
+        Assert.Equal([10, 11], page.Body!.Value.EnumerateArray().Select(item => item.GetProperty("id").GetInt32()).ToArray());
+
+        // A slice that is still too large is described again instead of being cut.
+        var stillBig = PlatformResponseProjector.Project(result, "result.items", null, null);
+        Assert.True(stillBig.Oversized);
+        Assert.Equal("array", stillBig.Outline!.Value.GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public void Projection_keeps_failure_answers_whole_and_bounds_non_json_bodies()
+    {
+        var envelope = JsonSerializer.SerializeToElement(new { code = 500, result = (object?)null, exception = new { errorMessage = "boom" } });
+        var failed = new PlatformCallResult(500, false, 500, "boom", envelope, null, false, envelope.GetRawText().Length, 1);
+        var view = PlatformResponseProjector.Project(failed, "result.anything.else", 5, 5);
+        Assert.False(view.Success);
+        Assert.Equal("boom", view.ErrorMessage);
+        Assert.Equal(envelope.GetRawText(), view.Body!.Value.GetRawText());
+
+        var raw = new PlatformCallResult(502, false, null, "Bad Gateway", null, "<html>" + new string(' ', 300_000) + "</html>", false, 300_013, 1);
+        var bounded = PlatformResponseProjector.Project(raw, null, null, null);
+        Assert.True(bounded.Oversized);
+        Assert.Null(bounded.Body);
+        Assert.Null(bounded.Outline);
+    }
+
     private static PlatformApiOperation UploadOperation() => new(
         Guid.NewGuid(),
         "POST",

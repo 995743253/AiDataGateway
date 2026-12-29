@@ -15,7 +15,9 @@ namespace AiDataGateway.Application.Platform;
 public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFactory, PlatformAuthTokenProvider tokens)
 {
     public const string HttpClientName = "AiDataGateway.Platform";
-    public const int MaxResponseCharacters = 262_144;
+
+    /// <summary>Hard limit on what the gateway reads from one platform answer; reads stop there instead of buffering more.</summary>
+    public const int MaxResponseCharacters = 16 * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -48,9 +50,7 @@ public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFacto
 
         using (response)
         {
-            var raw = await response.Content.ReadAsStringAsync(cancellationToken);
-            var truncated = raw.Length > MaxResponseCharacters;
-            if (truncated) raw = raw[..MaxResponseCharacters];
+            var (raw, truncated) = await PlatformResponseReader.ReadAsync(response.Content, MaxResponseCharacters, cancellationToken);
 
             JsonElement? body = null;
             if (raw.Length > 0 &&
@@ -77,6 +77,7 @@ public sealed partial class PlatformApiClient(IHttpClientFactory httpClientFacto
                 body,
                 body is null && raw.Length > 0 ? raw : null,
                 truncated,
+                truncated ? MaxResponseCharacters + 1L : raw.Length,
                 stopwatch.ElapsedMilliseconds);
         }
     }

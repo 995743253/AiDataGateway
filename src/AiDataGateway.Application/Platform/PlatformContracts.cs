@@ -56,6 +56,7 @@ public sealed record PlatformApiDetail(
     JsonElement RequestBody,
     JsonElement Responses);
 
+/// <summary>The platform answer as the gateway received it; Body holds the complete envelope (up to the 16 MB read limit).</summary>
 public sealed record PlatformCallResult(
     int HttpStatusCode,
     bool Success,
@@ -63,6 +64,25 @@ public sealed record PlatformCallResult(
     string? ErrorMessage,
     JsonElement? Body,
     string? RawBody,
+    bool Truncated,
+    long Characters,
+    long DurationMs);
+
+/// <summary>
+/// A read result as handed to an AI client: at most <see cref="PlatformResponseProjector.MaxClientCharacters"/> of JSON
+/// (the whole envelope, or the part chosen with <c>select</c>), or <see cref="Outline"/> when that part is larger.
+/// </summary>
+public sealed record PlatformReadView(
+    int HttpStatusCode,
+    bool Success,
+    int? PlatformCode,
+    string? ErrorMessage,
+    JsonElement? Body,
+    JsonElement? Outline,
+    string? Select,
+    long Characters,
+    int ReturnedCharacters,
+    bool Oversized,
     bool Truncated,
     long DurationMs);
 

@@ -149,6 +149,13 @@ internal sealed class FakePlatform : IAsyncDisposable
             Reads.Enqueue("GET /meta/Enumeration");
             return Results.Json(new { code = 0, serverTime = 0, result = new[] { new { name = "Status", displayName = "状态" } } });
         });
+        // A page definition far above the 256 KB a client may receive in one answer.
+        app.MapGet("/meta/Page/{name}", (string name, HttpContext context) =>
+        {
+            if (!IsAuthorized(context)) return Unauthorized();
+            var components = Enumerable.Range(0, 3_000).Select(index => new { id = index, type = "button", text = new string('x', 90) }).ToArray();
+            return Results.Json(new { code = 0, serverTime = 0, result = new { name, components } });
+        });
         app.MapPost("/meta/Enumeration", async (HttpContext context) =>
         {
             if (!IsAuthorized(context)) return Unauthorized();
@@ -221,6 +228,13 @@ internal sealed class FakePlatform : IAsyncDisposable
               "delete": {
                 "operationId": "Enumeration-DeleteEnumeration", "summary": "删除指定名称的枚举元数据", "tags": ["Enumeration"], "security": [{ "bearer": [] }],
                 "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BooleanResponse" } } } } }
+              }
+            },
+            "/meta/Page/{name}": {
+              "parameters": [{ "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }],
+              "get": {
+                "operationId": "Page-GetPageForDesigner", "summary": "获取页面设计数据", "tags": ["Page"], "security": [{ "bearer": [] }],
+                "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object" } } } } }
               }
             },
             "/meta/Enumeration/query": {
@@ -343,8 +357,8 @@ public sealed class PlatformHostTests
             var import = await admin.PostAsync($"/api/admin/platform-connections/{connectionId}/import-api", null);
             var importBody = await import.Content.ReadFromJsonAsync<JsonElement>();
             Assert.True(import.IsSuccessStatusCode, importBody.ToString());
-            Assert.Equal(7, importBody.GetProperty("total").GetInt32());
-            Assert.Equal(3, importBody.GetProperty("read").GetInt32());
+            Assert.Equal(8, importBody.GetProperty("total").GetInt32());
+            Assert.Equal(4, importBody.GetProperty("read").GetInt32());
             Assert.Equal(3, importBody.GetProperty("write").GetInt32());
             Assert.Equal(1, importBody.GetProperty("blocked").GetInt32());
 
@@ -353,11 +367,11 @@ public sealed class PlatformHostTests
             var listed = Assert.Single(connections.GetProperty("structuredContent").GetProperty("items").EnumerateArray());
             Assert.Equal(connectionId, listed.GetProperty("id").GetGuid());
             Assert.False(listed.GetProperty("allowWriteSubmissions").GetBoolean());
-            Assert.Equal(3, listed.GetProperty("apiCounts").GetProperty("read").GetInt32());
+            Assert.Equal(4, listed.GetProperty("apiCounts").GetProperty("read").GetInt32());
 
             var reads = await CallToolAsync(platformAi, "search_platform_apis", new { connectionId, kind = "Read" });
             var readItems = reads.GetProperty("structuredContent").GetProperty("items").EnumerateArray().ToArray();
-            Assert.Equal(3, readItems.Length);
+            Assert.Equal(4, readItems.Length);
             Assert.All(readItems, item => Assert.Equal("Read", item.GetProperty("kind").GetString()));
 
             var described = await CallToolAsync(platformAi, "describe_platform_api", new { connectionId, operationId = "Enumeration-CreateEnumeration" });
@@ -669,6 +683,102 @@ public sealed class PlatformHostTests
             Assert.Equal("Failed", failed.GetProperty("status").GetString());
             Assert.Contains("changed after the ticket was submitted", failed.GetProperty("executionError").GetString());
             Assert.Single(platform.Writes);
+        }
+        finally
+        {
+            if (host is not null)
+            {
+                await host.DisposeAsync();
+            }
+
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempPath))
+            {
+                Directory.Delete(tempPath, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Platform_large_answers_are_described_and_served_in_slices()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), "AiDataGateway.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempPath);
+        await using var platform = await FakePlatform.StartAsync();
+        GatewayWebHost? host = null;
+
+        try
+        {
+            host = await GatewayWebHost.StartAsync(new GatewayHostOptions
+            {
+                Port = GetAvailablePort(),
+                StoragePath = tempPath,
+                WebRootPath = Path.Combine(tempPath, "wwwroot"),
+                UseEphemeralCertificates = true
+            });
+            using var admin = new HttpClient(new HttpClientHandler { CookieContainer = new CookieContainer() }) { BaseAddress = host.BaseAddress };
+            (await admin.PostAsJsonAsync("/api/setup", new
+            {
+                userName = "admin",
+                email = "admin@example.local",
+                displayName = "Administrator",
+                password = "StrongPassword10",
+                aiClientName = "Default AI Client"
+            })).EnsureSuccessStatusCode();
+            (await admin.PostAsJsonAsync("/api/auth/login", new { userName = "admin", password = "StrongPassword10", rememberMe = false })).EnsureSuccessStatusCode();
+            var platformClient = await CreateOAuthClientAsync(admin, "Platform AI Client", "gateway.platform.read", "gateway.platform.change.submit");
+            using var platformAi = await TokenClientAsync(host.BaseAddress, platformClient, "gateway.platform.read gateway.platform.change.submit");
+            var connection = await CreateConnectionAsync(admin, new
+            {
+                key = "modeling", name = "建模平台", baseUrl = platform.BaseUrl, authMode = "Password", account = "tester", appId = "", secret = FakePlatform.Password, enabled = true
+            });
+            var connectionId = connection.GetProperty("id").GetGuid();
+            var import = await admin.PostAsync($"/api/admin/platform-connections/{connectionId}/import-api", null);
+            Assert.True(import.IsSuccessStatusCode);
+
+            // Too large for one answer: it is described, not cut off.
+            var whole = await CallToolAsync(platformAi, "call_platform_read", new { connectionId, operationId = "Page-GetPageForDesigner", pathParams = new { name = "OrderPage" } });
+            var described = whole.GetProperty("structuredContent");
+            Assert.True(described.GetProperty("success").GetBoolean());
+            Assert.True(described.GetProperty("oversized").GetBoolean());
+            Assert.False(described.GetProperty("truncated").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, described.GetProperty("body").ValueKind);
+            Assert.True(described.GetProperty("characters").GetInt64() > 300_000);
+            var outline = described.GetProperty("outline");
+            Assert.Equal("object", outline.GetProperty("kind").GetString());
+            Assert.Contains(outline.GetProperty("members").EnumerateArray(), member => member.GetProperty("name").GetString() == "result");
+
+            // So the client asks for a slice instead.
+            var ids = await CallToolAsync(platformAi, "call_platform_read", new
+            {
+                connectionId, operationId = "Page-GetPageForDesigner", pathParams = new { name = "OrderPage" }, select = "result.components[*].id"
+            });
+            var sliced = ids.GetProperty("structuredContent");
+            Assert.False(sliced.GetProperty("oversized").GetBoolean());
+            Assert.Equal(3_000, sliced.GetProperty("body").GetArrayLength());
+
+            var page = await CallToolAsync(platformAi, "call_platform_read", new
+            {
+                connectionId, operationId = "Page-GetPageForDesigner", pathParams = new { name = "OrderPage" }, select = "result.components", @from = 10, count = 2
+            });
+            Assert.Equal([10, 11], page.GetProperty("structuredContent").GetProperty("body").EnumerateArray().Select(item => item.GetProperty("id").GetInt32()).ToArray());
+
+            // REST clients get the same shape.
+            var rest = await platformAi.PostAsJsonAsync("/api/platform/read", new
+            {
+                connectionId, operationId = "Page-GetPageForDesigner", pathParams = new { name = "OrderPage" }, select = "result.name"
+            });
+            var restBody = await rest.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(restBody.GetProperty("oversized").GetBoolean());
+            Assert.Equal("OrderPage", restBody.GetProperty("body").GetString());
+
+            // A wrong path explains what exists instead of failing silently.
+            var wrong = await CallToolAsync(platformAi, "call_platform_read", new
+            {
+                connectionId, operationId = "Page-GetPageForDesigner", pathParams = new { name = "OrderPage" }, select = "result.componentz"
+            });
+            Assert.True(wrong.GetProperty("isError").GetBoolean());
+            Assert.Contains("no 'componentz'", ErrorText(wrong));
         }
         finally
         {

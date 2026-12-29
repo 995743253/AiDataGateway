@@ -103,6 +103,12 @@ public sealed class PlatformChangeReviewService(
     private async Task<Dictionary<Guid, string>> ConnectionNamesAsync(CancellationToken cancellationToken) =>
         (await connections.ListAsync(cancellationToken)).ToDictionary(item => item.Id, item => item.Name);
 
-    private static string? Truncate(PlatformCallResult response) =>
-        response.Body is { } body ? body.GetRawText() : response.RawBody;
+    /// <summary>Ticket rows and the approval page show a bounded copy of the platform answer; 16 MB responses stay out of the database.</summary>
+    private static string? Truncate(PlatformCallResult response)
+    {
+        var text = response.Body is { } body ? body.GetRawText() : response.RawBody;
+        return text is { Length: > PlatformResponseProjector.MaxClientCharacters }
+            ? text[..PlatformResponseProjector.MaxClientCharacters] + "… (truncated)"
+            : text;
+    }
 }

@@ -483,13 +483,26 @@ Content-Type: application/json
   "platformCode": 0,
   "errorMessage": null,
   "body": { "code": 0, "result": { } },
-  "rawBody": null,
+  "outline": null,
+  "select": null,
+  "characters": 1234,
+  "returnedCharacters": 1234,
+  "oversized": false,
   "truncated": false,
   "durationMs": 42
 }
 ```
 
-`kind` 为 `Write` 或 `Blocked` 的接口调用返回 `400`；响应体超过 256 KB 时截断并置 `truncated=true`。
+`kind` 为 `Write` 或 `Blocked` 的接口调用返回 `400`。
+
+**大响应的按需提取**：网关最多从平台读取 16 MB（超过才置 `truncated=true`），但一次交给 AI 的 JSON 不超过 256 KB。整份响应在这个范围内时 `body` 就是完整内容；超过时 `oversized=true`、`body` 为 `null`，`outline` 给出结构概要（每个成员的类型与字符数、数组长度、标量预览），据此用三个可选参数取需要的那一块：
+
+| 参数 | 含义 |
+|---|---|
+| `select` | 点号路径，如 `result.components[3].props`；`[*]` 收集全部匹配为一个数组，如 `result.records[*].name`。路径不存在时报错并列出该层的成员名 |
+| `from` / `count` | 对选中的数组分页：起始下标（默认 0）、元素数（默认 100，最多 500） |
+
+选出的部分仍超过 256 KB 时再次返回 `oversized=true` 和这一部分的概要，继续收窄即可。`characters` 是平台响应的字符数，`returnedCharacters` 是本次实际返回的字符数。失败的响应（`success=false`）总是原样返回，不受 `select` 影响。
 
 **提交平台写操作：**
 
@@ -723,9 +736,10 @@ AI 不得使用注释、编码、存储过程、数据库特有语法或其他�
 1. 先调用 list_platform_connections，并只使用返回的 connectionId；apiCounts.total 为 0 时提示管理员先导入接口目录。
 2. 用 search_platform_apis 找接口、describe_platform_api 看参数结构，只按声明的参数传值。
 3. kind=Read 的接口才能用 call_platform_read 直接调用；kind=Write 的接口只能用 submit_platform_change 提交审批，收到 Pending/202 后必须停止。
-4. kind=Blocked 的接口不可用，不得寻找替代路径；报"does not accept write submissions"说明管理员未开启写操作，不得换连接或接口绕过。
-5. 结果 success=false 或 truncated=true 时必须告诉用户；不得索取平台账号密码，凭据只由管理员在网关页面填写。
-6. 文件上传类接口（requestBody.contentType 为 multipart/form-data）的 body 里，文件字段填本地绝对路径，文件必须位于连接的 uploadDirectories 之内；报 outside the upload directories 或 no upload directories 时，请用户把文件放进已开放目录或请管理员开放目录，不得改用其他路径或接口绕过。
+4. 返回 oversized=true 时 body 为空、outline 是结构概要：按概要用 select（点号路径，[*] 取全部）和 from/count 取需要的那一块，不要试图一次取完整的大响应；truncated=true 表示平台响应超过 16 MB，无法取得完整内容，必须告诉用户。
+5. kind=Blocked 的接口不可用，不得寻找替代路径；报"does not accept write submissions"说明管理员未开启写操作，不得换连接或接口绕过。
+6. 结果 success=false 或 truncated=true 时必须告诉用户；不得索取平台账号密码，凭据只由管理员在网关页面填写。
+7. 文件上传类接口（requestBody.contentType 为 multipart/form-data）的 body 里，文件字段填本地绝对路径，文件必须位于连接的 uploadDirectories 之内；报 outside the upload directories 或 no upload directories 时，请用户把文件放进已开放目录或请管理员开放目录，不得改用其他路径或接口绕过。
 ```
 
 ## 13. 最小调用顺序

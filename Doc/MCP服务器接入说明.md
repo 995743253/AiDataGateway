@@ -64,7 +64,7 @@ http://127.0.0.1:5127/.well-known/oauth-protected-resource
 | `list_platform_connections` | `gateway.platform.read` | 返回已启用的平台连接及其读/写/屏蔽接口数、是否允许写操作；不含凭据 |
 | `search_platform_apis` | `gateway.platform.read` | 按关键字与分类（Read/Write/Blocked）检索已导入的平台接口目录 |
 | `describe_platform_api` | `gateway.platform.read` | 返回平台接口的声明参数及展开后的请求/响应结构 |
-| `call_platform_read` | `gateway.platform.read` | 执行分类为 Read 的平台接口；Write 与 Blocked 接口一律拒绝 |
+| `call_platform_read` | `gateway.platform.read` | 执行分类为 Read 的平台接口；Write 与 Blocked 接口一律拒绝。超过 256 KB 的响应返回 `oversized=true` 与结构概要 `outline`，用 `select`（点号路径）/`from`/`count` 分块提取 |
 | `submit_platform_change` | `gateway.platform.change.submit` | 把平台 Write 接口提交为审批单，不批准、不直接发送；连接须由管理员开启写操作。文件上传类接口的文件字段填本地绝对路径，文件须位于连接开放的“上传目录”内，批准后网关才读取并发送 |
 | `get_platform_change_status` | `gateway.platform.change.submit` | 查询平台审批单状态及执行后的平台响应 |
 

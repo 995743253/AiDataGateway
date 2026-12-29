@@ -308,8 +308,9 @@ internal static class McpEndpoints
         new
         {
             name = "call_platform_read",
-            description = "Execute a platform operation classified Read. Operations classified Write or Blocked are rejected; pathParams/query must match the declared parameters.",
-            inputSchema = PlatformCallSchema(),
+            description = "Execute a platform operation classified Read. Operations classified Write or Blocked are rejected; pathParams/query must match the declared parameters. " +
+                          "Answers above 256 KB come back as oversized=true with an outline (member sizes, array lengths): call again with select (dotted path) and from/count to fetch just the part you need.",
+            inputSchema = PlatformReadSchema(),
             annotations = new { readOnlyHint = true, destructiveHint = false }
         },
         new
@@ -354,6 +355,12 @@ internal static class McpEndpoints
         additionalProperties = false
     };
 
+    private const string PlatformBodyDescription =
+        "Optional JSON request body (object or array) when the operation declares one. " +
+        "For multipart/form-data operations (file uploads) pass each file field as an absolute local path string " +
+        "or { path, fileName?, contentType? }; the file must sit inside one of the connection's uploadDirectories " +
+        "(see list_platform_connections) and is read by the gateway only after approval.";
+
     private static object PlatformCallSchema() => new
     {
         type = "object",
@@ -363,13 +370,31 @@ internal static class McpEndpoints
             operationId = new { type = "string", minLength = 1, description = "Operation ID returned by search_platform_apis." },
             pathParams = new { type = "object", description = "Values for the {placeholders} in the operation path, keyed by parameter name." },
             query = new { type = "object", description = "Optional query parameters declared by the operation." },
-            body = new
+            body = new { description = PlatformBodyDescription }
+        },
+        required = new[] { "connectionId", "operationId" },
+        additionalProperties = false
+    };
+
+    /// <summary>Reads additionally slice large answers; submissions share the call arguments without the slicing fields.</summary>
+    private static object PlatformReadSchema() => new
+    {
+        type = "object",
+        properties = new
+        {
+            connectionId = new { type = "string", format = "uuid", description = "ID returned by list_platform_connections." },
+            operationId = new { type = "string", minLength = 1, description = "Operation ID returned by search_platform_apis." },
+            pathParams = new { type = "object", description = "Values for the {placeholders} in the operation path, keyed by parameter name." },
+            query = new { type = "object", description = "Optional query parameters declared by the operation." },
+            body = new { description = PlatformBodyDescription },
+            select = new
             {
-                description = "Optional JSON request body (object or array) when the operation declares one. " +
-                              "For multipart/form-data operations (file uploads) pass each file field as an absolute local path string " +
-                              "or { path, fileName?, contentType? }; the file must sit inside one of the connection's uploadDirectories " +
-                              "(see list_platform_connections) and is read by the gateway only after approval."
-            }
+                type = "string",
+                description = "Dotted path into the platform answer, e.g. result.records[*].name or result.components[3]. " +
+                              "A previous answer with oversized=true carried an outline naming what can be selected; [*] collects every match into an array."
+            },
+            from = new { type = "integer", minimum = 0, description = "Index of the first element to return from the selected array (default 0)." },
+            count = new { type = "integer", minimum = 1, maximum = PlatformResponseProjector.MaxPageItems, description = "Number of elements to return (default 100, at most 500)." }
         },
         required = new[] { "connectionId", "operationId" },
         additionalProperties = false
@@ -611,6 +636,9 @@ internal static class McpEndpoints
             OptionalJson(arguments, "pathParams"),
             OptionalJson(arguments, "query"),
             OptionalJson(arguments, "body"),
+            OptionalString(arguments, "select"),
+            OptionalInt(arguments, "from"),
+            OptionalInt(arguments, "count"),
             actor,
             cancellationToken);
     }
@@ -694,6 +722,12 @@ internal static class McpEndpoints
     private static string? OptionalString(JsonElement parent, string propertyName) =>
         parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
             ? string.IsNullOrWhiteSpace(value.GetString()) ? null : value.GetString()
+            : null;
+
+    private static int? OptionalInt(JsonElement parent, string propertyName) =>
+        parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(propertyName, out var value) &&
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)
+            ? number
             : null;
 
     private static DateTimeOffset? OptionalDateTimeOffset(JsonElement parent, string propertyName)

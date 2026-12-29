@@ -56,7 +56,7 @@ internal static class PlatformEndpoints
         {
             if (!CanRead(context)) return Forbidden(GatewayScopes.PlatformRead);
             return Results.Ok(await service.CallReadAsync(request.ConnectionId, request.OperationId, request.PathParams, request.Query, request.Body,
-                GatewayPrincipal.Actor(context.User), cancellationToken));
+                request.Select, request.From, request.Count, GatewayPrincipal.Actor(context.User), cancellationToken));
         });
         gateway.MapPost("/changes", async (PlatformCallRequest request, HttpContext context, PlatformAccessService service, CancellationToken cancellationToken) =>
         {
